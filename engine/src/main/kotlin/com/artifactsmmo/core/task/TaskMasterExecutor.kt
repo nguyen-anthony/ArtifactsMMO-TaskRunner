@@ -532,7 +532,12 @@ class TaskMasterExecutor(
         else remaining
 
         val currentItems     = currentChar.inventory.sumOf { it.quantity }
-        var freeSlots        = currentChar.inventoryMaxItems - currentItems
+        // Better crafting tool (cooking) sitting in the bank: carry it along in this batch's bank
+        // trip; it stays in the inventory (best tool, never deposited) until the craft equips it.
+        val craftToolFromBank = source.craftSkill
+            ?.takeIf { source.needsCrafting && it in ToolEffects.CRAFTING_TOOL_SKILLS && currentItems < currentChar.inventoryMaxItems }
+            ?.let { skill -> runCatching { helper.findReadyMadeToolInBank(currentChar, skill) }.getOrNull()?.tool?.code }
+        var freeSlots        = currentChar.inventoryMaxItems - currentItems - (if (craftToolFromBank != null) 1 else 0)
         val rawPerCraftTotal = if (source.needsCrafting) ingredients.sumOf { it.rawPerCraft } else 1
         val craftsFit        = if (rawPerCraftTotal > 0) (freeSlots / rawPerCraftTotal).coerceAtLeast(1) else 1
         val craftsTarget     = craftsNeeded.coerceAtMost(craftsFit)
@@ -552,7 +557,7 @@ class TaskMasterExecutor(
             }
         }
 
-        val toWithdraw = if (source.needsCrafting) {
+        val toWithdraw = (if (source.needsCrafting) {
             ingredients.mapNotNull { ing ->
                 val have    = helper.getItemQuantity(currentChar, ing.rawItemCode)
                 val need    = ing.rawPerCraft * craftsTarget
@@ -561,7 +566,7 @@ class TaskMasterExecutor(
                 val qty     = deficit.coerceAtMost(inBank)
                 if (qty > 0) SimpleItem(ing.rawItemCode, qty) else null
             }
-        } else emptyList()
+        } else emptyList()) + listOfNotNull(craftToolFromBank?.let { SimpleItem(it, 1) })
 
         // Make a bank trip if we have ingredients to withdraw, OR junk is occupying enough
         // slots to meaningfully crowd out task materials (threshold: 5 slots or less free
@@ -718,6 +723,13 @@ class TaskMasterExecutor(
 
         // ── Speed/wisdom gear for this crafting skill (see StatGearOptimizer) ──
         char = ensureStatGear(characterName, char, onStatus) { StatGearOptimizer.Goal.crafting(craftSkill) }
+
+        // ── Crafting tool (cooking): the stat-gear pass skips the weapon slot. Any bank tool was
+        // fetched during the gather batch's bank trip, so only inventory tools are considered. ──
+        if (craftSkill in ToolEffects.CRAFTING_TOOL_SKILLS) {
+            onStatus("Checking $craftSkill tool...")
+            char = helper.ensureCraftingToolEquipped(characterName, craftSkill, char, allowBank = false)
+        }
 
         onStatus("Moving to $craftSkill workshop...")
         char = helper.navigateWithTeleport(characterName, helper.refreshCharacter(characterName), workshop)
