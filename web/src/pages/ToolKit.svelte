@@ -7,7 +7,7 @@
 <script lang="ts">
   import { api } from '../lib/api'
   import { ago } from '../lib/format'
-  import { TOOL_SKILLS, type FoodConfig, type GearFocusConfig, type ToolKitConfig, type ToolKitPlan } from '../lib/types'
+  import { TOOL_SKILLS, type FoodConfig, type GearFocusConfig, type TaskMasterConfig, type ToolKitConfig, type ToolKitPlan } from '../lib/types'
 
   let config = $state<ToolKitConfig | null>(null)
   let plan = $state<ToolKitPlan | null>(null)
@@ -29,6 +29,24 @@
   let foodMessage = $state('')
   api.foodConfig().then((f) => (food = f)).catch((e) => (error = e.message))
 
+  // Task Master item tasks to cancel: one item code per line.
+  let taskMaster = $state<TaskMasterConfig | null>(null)
+  let skipText = $state('')
+  let taskMasterMessage = $state('')
+  api.taskMasterConfig()
+    .then((t) => { taskMaster = t; skipText = t.skipItems.join('\n') })
+    .catch((e) => (error = e.message))
+
+  async function saveTaskMaster() {
+    if (!taskMaster) return
+    busy = true; error = ''; taskMasterMessage = ''
+    try {
+      taskMaster = await api.saveTaskMasterConfig({ ...taskMaster, skipItems: skipText.split(/[\s,]+/).filter(Boolean) })
+      skipText = taskMaster.skipItems.join('\n')
+      taskMasterMessage = 'Saved.'
+    } catch (e: any) { error = e.message } finally { busy = false }
+  }
+
   async function saveFood() {
     if (!food) return
     busy = true; error = ''; foodMessage = ''
@@ -36,7 +54,7 @@
       food = await api.saveFoodConfig({
         ...food,
         lootReserveFights: Number(food.lootReserveFights), minFood: Number(food.minFood),
-        maxFood: Number(food.maxFood), healSafety: Number(food.healSafety),
+        maxFood: Number(food.maxFood), fightsPerTrip: Number(food.fightsPerTrip), healSafety: Number(food.healSafety),
       })
       foodMessage = 'Saved.'
     } catch (e: any) { error = e.message } finally { busy = false }
@@ -227,6 +245,27 @@
   </section>
 {/if}
 
+{#if taskMaster}
+  <section class="card">
+    <h3>Task Master item tasks</h3>
+    <p class="muted">
+      When a character gets an item task for one of these items, it cancels the task (uses a tasks_coin) and takes a
+      new one, like it does for monsters it can't beat. Use it for items you want to stockpile or that are too
+      expensive to reach. Bank stock of these items is never handed in.
+    </p>
+    <label>Skip items (item or resource codes, one per line)
+      <textarea rows="6" bind:value={skipText}></textarea>
+    </label>
+    <label title="e.g. skipping enchanted_mushroom also skips tasks for items crafted from it">
+      <input type="checkbox" bind:checked={taskMaster.skipIngredients} /> Also skip tasks for items made from these
+    </label>
+    <div class="row">
+      <button disabled={busy} onclick={saveTaskMaster}>Save</button>
+      {#if taskMasterMessage}<span class="muted">{taskMasterMessage}</span>{/if}
+    </div>
+  </section>
+{/if}
+
 {#if food}
   <section class="card">
     <h3>Fight food</h3>
@@ -244,6 +283,7 @@
       <label title="Inventory kept free for this many fights' worth of drops">Loot room (fights) <input type="number" min="0" max="20" bind:value={food.lootReserveFights} /></label>
       <label>Min food <input type="number" min="0" bind:value={food.minFood} /></label>
       <label title="0 = no cap besides inventory room">Max food <input type="number" min="0" bind:value={food.maxFood} /></label>
+      <label title="When fights eat food faster than they drop loot (bosses), carry food for this many fights instead of filling the inventory. 0 = fill the room.">Fights per trip <input type="number" min="0" max="500" bind:value={food.fightsPerTrip} /></label>
       <label title="Heal once HP is at or below this × the worst recent damage taken in one fight">Heal safety × <input type="number" min="1" max="5" step="0.1" bind:value={food.healSafety} /></label>
     </div>
     <div class="row">

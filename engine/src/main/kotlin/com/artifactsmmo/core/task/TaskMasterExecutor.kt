@@ -425,6 +425,13 @@ class TaskMasterExecutor(
             return completeCurrentTask(characterName, char, onStatus)
         }
 
+        // Skip-listed items (stockpiles, expensive-to-reach resources): re-roll like an unwinnable monster.
+        helper.taskMasterConfig.skipReason(taskItemCode) { runCatching { helper.findTaskItemSource(taskItemCode) }.getOrNull() }
+            ?.let { reason ->
+                onStatus("$reason, cancelling task...")
+                return cancelAndRetry(characterName, "items", onStatus)
+            }
+
         // Check how many we already have (inventory + bank above its restock reserve)
         val inInventory = helper.getItemQuantity(char, taskItemCode)
         val inBank = helper.bankQuantityAboveReserve(taskItemCode)
@@ -537,7 +544,10 @@ class TaskMasterExecutor(
         val craftToolFromBank = source.craftSkill
             ?.takeIf { source.needsCrafting && it in ToolEffects.CRAFTING_TOOL_SKILLS && currentItems < currentChar.inventoryMaxItems }
             ?.let { skill -> runCatching { helper.findReadyMadeToolInBank(currentChar, skill) }.getOrNull()?.tool?.code }
-        var freeSlots        = currentChar.inventoryMaxItems - currentItems - (if (craftToolFromBank != null) 1 else 0)
+        // Cooking swaps the gathering tool for a cooking tool before crafting, and the API
+        // unequips the old weapon into the inventory first: keep room for it.
+        val swapReserve      = if (source.needsCrafting && source.craftSkill in ToolEffects.CRAFTING_TOOL_SKILLS) 1 else 0
+        var freeSlots        = currentChar.inventoryMaxItems - currentItems - swapReserve - (if (craftToolFromBank != null) 1 else 0)
         val rawPerCraftTotal = if (source.needsCrafting) ingredients.sumOf { it.rawPerCraft } else 1
         val craftsFit        = if (rawPerCraftTotal > 0) (freeSlots / rawPerCraftTotal).coerceAtLeast(1) else 1
         val craftsTarget     = craftsNeeded.coerceAtMost(craftsFit)
@@ -580,12 +590,12 @@ class TaskMasterExecutor(
             if (junkToDeposit.isNotEmpty()) {
                 onStatus("Depositing side drops: ${junkToDeposit.joinToString { "${it.quantity}x ${it.code}" }}...")
                 currentChar = helper.bankDepositItems(characterName, junkToDeposit)
-                freeSlots = currentChar.inventoryMaxItems - currentChar.inventory.sumOf { it.quantity }
+                freeSlots = currentChar.inventoryMaxItems - currentChar.inventory.sumOf { it.quantity } - swapReserve
             }
             if (toWithdraw.isNotEmpty()) {
                 onStatus("Withdrawing banked ingredients: ${toWithdraw.joinToString { "${it.quantity}x ${it.code}" }}...")
                 currentChar = helper.bankWithdrawItems(characterName, toWithdraw)
-                freeSlots = currentChar.inventoryMaxItems - currentChar.inventory.sumOf { it.quantity }
+                freeSlots = currentChar.inventoryMaxItems - currentChar.inventory.sumOf { it.quantity } - swapReserve
             }
         }
 
@@ -746,7 +756,7 @@ class TaskMasterExecutor(
 
         if (craftCount > 0) {
             onStatus("Crafting ${craftCount}x $taskItemCode...")
-            helper.craft(characterName, taskItemCode, craftCount)
+            helper.craftWithBestTool(characterName, craftSkill, taskItemCode, craftCount, char)
         }
 
         // Now trade the crafted items

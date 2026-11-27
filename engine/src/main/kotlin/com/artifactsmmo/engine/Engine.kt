@@ -36,6 +36,7 @@ import com.artifactsmmo.engine.scheduler.RaidTaskProducer
 import com.artifactsmmo.engine.scheduler.ScheduleRunner
 import com.artifactsmmo.engine.scheduler.ScheduleStore
 import com.artifactsmmo.engine.scheduler.ToolKitProducer
+import com.artifactsmmo.engine.scheduler.GeAutoProducer
 import com.artifactsmmo.engine.worker.ApiCharacterView
 import com.artifactsmmo.engine.worker.BossFightExecutor
 import com.artifactsmmo.engine.worker.CharacterSettingsStore
@@ -47,6 +48,7 @@ import com.artifactsmmo.engine.worker.LegacyExecutors
 import com.artifactsmmo.engine.worker.LegacyOfferingOps
 import com.artifactsmmo.engine.worker.OfferingBoard
 import com.artifactsmmo.engine.worker.ToolKitSyncExecutor
+import com.artifactsmmo.engine.worker.GeExecutor
 import com.artifactsmmo.engine.worker.toolHolderOf
 import com.artifactsmmo.engine.worker.WorkerControl
 import com.artifactsmmo.engine.worker.WorkerPool
@@ -120,6 +122,11 @@ class Engine(
         helper.foodConfig = runCatching { configs.food() }.getOrElse { helper.foodConfig }
     }
 
+    /** Re-read the Task Master item-task skip list (on start and whenever it's saved). */
+    suspend fun reloadTaskMaster() {
+        helper.taskMasterConfig = runCatching { configs.taskMaster() }.getOrElse { helper.taskMasterConfig }
+    }
+
     /** Obsolete gear report; queues recycles when auto-recycle is on (every 10 minutes). */
     val cleanup = CleanupProducer(
         queue, configs,
@@ -182,6 +189,17 @@ class Engine(
         return ResourceContent(items, meta.first, meta.second)
     }
 
+    /** GE auto-claim of pending items + auto sell/buy rules (every 5 minutes). */
+    val geAuto = GeAutoProducer(
+        queue, configs,
+        bank = { bankState.snapshot.value },
+        pending = { helper.pendingItems() },
+        orders = { code, type -> helper.geOrders(code, type) },
+        myOrders = { code, type -> helper.geMyOrders(code, type) },
+        bankGold = { helper.getBankGold() },
+        log = { logger.log(it) },
+    )
+
     /** Bank restock rules -> unassigned craft/gather tasks (every 3 minutes). */
     val thresholds = BankThresholdProducer(
         queue, configs,
@@ -201,6 +219,7 @@ class Engine(
         helper.completedAchievements = achievements
         reloadGearFocus()
         reloadFood()
+        reloadTaskMaster()
         MonsterProfileStore.load()
         TeleportPotionStore.load()
         characters = client.characters.getMyCharacters().map { it.name }
@@ -223,6 +242,7 @@ class Engine(
             bossFights = BossFightExecutor(LegacyBossOps(helper, fighting), queue, GroupCoordinator()),
             offerings = DailyOfferingExecutor(offeringOps),
             toolKitSync = ToolKitSyncExecutor(helper),
+            grandExchange = GeExecutor(helper),
         )
         legacyExecutors = registry
         val view = ApiCharacterView(helper)
@@ -248,6 +268,7 @@ class Engine(
         toolKit.start(scope)
         cleanup.start(scope)
         thresholds.start(scope)
+        geAuto.start(scope)
         pool.start(scope)
         webSocket.start()
     }

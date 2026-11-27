@@ -232,8 +232,8 @@ class GatheringExecutor(private val helper: ActionHelper) {
             }
 
             onStatus("Cooking ${maxQty}x ${item.name} from bank leftovers...")
-            helper.navigateWithTeleport(characterName, helper.refreshCharacter(characterName), workshop)
-            helper.craft(characterName, item.code, maxQty)
+            val atWorkshop = helper.navigateWithTeleport(characterName, helper.refreshCharacter(characterName), workshop)
+            helper.craftWithBestTool(characterName, "cooking", item.code, maxQty, atWorkshop)
 
             val updatedChar = helper.refreshCharacter(characterName)
             val toDeposit = updatedChar.inventory
@@ -452,7 +452,7 @@ class GatheringExecutor(private val helper: ActionHelper) {
 
                 if (actualCraftable > 0) {
                     onStatus("Crafting ${actualCraftable}x ${targetItem.name}...")
-                    helper.craft(characterName, targetItem.code, actualCraftable)
+                    helper.craftWithBestTool(characterName, workshopSkill, targetItem.code, actualCraftable, updatedChar)
                     totalCrafted = actualCraftable
                 }
             }
@@ -510,7 +510,7 @@ class GatheringExecutor(private val helper: ActionHelper) {
 
                 for ((item, maxQty) in updatedCookable) {
                     onStatus("Cooking ${maxQty}x ${item.name}...")
-                    helper.craft(characterName, item.code, maxQty)
+                    helper.craftWithBestTool(characterName, "cooking", item.code, maxQty, helper.refreshCharacter(characterName))
                     totalCrafted += maxQty
                 }
             }

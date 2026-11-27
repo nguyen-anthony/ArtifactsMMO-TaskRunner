@@ -1305,7 +1305,7 @@ class CoopOptimizer(
                 // Utility slots hold items of type "utility" (subtype = "potion").
                 // Note: type "consumable" is FOOD (used via /action/use), not utility slot items.
                 if (item.type != "utility") return@mapNotNull null
-                if (item.level > char.level) return@mapNotNull null
+                if (!ItemLevel.usableAt(char, item)) return@mapNotNull null
                 if (item.effects.none { it.code in UTILITY_EFFECT_CODES }) return@mapNotNull null
                 item
             } catch (_: Exception) { null }

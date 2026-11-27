@@ -1,11 +1,13 @@
 package com.artifactsmmo.client
 
+import com.artifactsmmo.client.gateway.CharacterCache
 import com.artifactsmmo.client.gateway.Clock
 import com.artifactsmmo.client.gateway.CooldownTracker
 import com.artifactsmmo.client.gateway.ErrorAction
 import com.artifactsmmo.client.gateway.ErrorPolicy
 import com.artifactsmmo.client.gateway.RateCategory
 import com.artifactsmmo.client.gateway.RateLimiter
+import com.artifactsmmo.client.gateway.RequestStats
 import com.artifactsmmo.client.gateway.SystemClock
 import io.ktor.client.*
 import io.ktor.client.engine.HttpClientEngine
@@ -138,6 +140,9 @@ class ApiTransport(
     val json: Json = ArtifactsJson,
     private val clock: Clock = SystemClock,
     private val random: Random = Random.Default,
+    /** Serves `GET /characters/{name}` from the latest observed state (see [CharacterCache]). */
+    val characterCache: CharacterCache = CharacterCache(clock = clock),
+    val stats: RequestStats = RequestStats(clock = clock),
 ) {
     /**
      * Executes the request and returns the raw successful response body.
@@ -155,6 +160,16 @@ class ApiTransport(
         val bucket = limiter.bucket(category)
         val actingCharacter = actor ?: ACTION_PATH.find(path.substringBefore('?'))?.groupValues?.get(1)
         val idempotent = method == HttpMethod.Get || category == RateCategory.SIMULATION
+        val isGet = method == HttpMethod.Get
+
+        if (isGet) {
+            CHARACTER_PATH.find(path.substringBefore('?'))?.groupValues?.get(1)?.let { name ->
+                characterCache.get(name)?.let { cached ->
+                    stats.record("cached", method.value, path)
+                    return """{"data":$cached}"""
+                }
+            }
+        }
 
         var rateLimitRetries = 0
         var busyRetries = 0
@@ -162,6 +177,8 @@ class ApiTransport(
         while (true) {
             actingCharacter?.let { cooldowns.awaitReady(it) }
             bucket.acquire()
+            stats.record(category.name.lowercase(), method.value, path)
+            val sentAt = clock.nowMillis()
 
             val error: ArtifactsApiException = try {
                 val response = http.request {
@@ -171,7 +188,11 @@ class ApiTransport(
                 }
                 val text = response.bodyAsText()
                 if (response.status.isSuccess()) {
-                    observeCooldowns(text)
+                    // GETs are ordered by send time; mutations by completion (see CharacterCache).
+                    val seen = observeCharacters(text, if (isGet) sentAt else clock.nowMillis())
+                    if (!isGet && actingCharacter != null && actingCharacter !in seen) {
+                        characterCache.invalidate(actingCharacter, clock.nowMillis())
+                    }
                     return text
                 }
                 parseError(response.status.value, text)
@@ -180,6 +201,8 @@ class ApiTransport(
             } catch (e: Exception) {
                 ArtifactsApiException(-1, "Request failed: ${e.message}", cause = e)
             }
+            // A failed (or unknown-outcome) action leaves the cached state untrustworthy.
+            if (!isGet && actingCharacter != null) characterCache.invalidate(actingCharacter, clock.nowMillis())
 
             when {
                 error.errorCode == 429 && rateLimitRetries < retry.maxRateLimitRetries -> {
@@ -207,10 +230,12 @@ class ApiTransport(
         }
     }
 
-    private fun observeCooldowns(text: String) {
-        if (!text.contains("cooldown_expiration")) return
-        val root = runCatching { json.parseToJsonElement(text) }.getOrNull() as? JsonObject ?: return
+    /** Learns cooldowns and cached character state from a response; returns the characters seen. */
+    private fun observeCharacters(text: String, stamp: Long): Set<String> {
+        if (!text.contains("cooldown_expiration")) return emptySet()
+        val root = runCatching { json.parseToJsonElement(text) }.getOrNull() as? JsonObject ?: return emptySet()
         cooldowns.observe(root["data"])
+        return characterCache.observe(root["data"], stamp)
     }
 
     /** Parses `{"error":{"code":..,"message":..,"data":{..}}}`; falls back to the raw body. */
@@ -230,6 +255,7 @@ class ApiTransport(
 
     companion object {
         private val ACTION_PATH = Regex("^/my/([^/]+)/action/")
+        private val CHARACTER_PATH = Regex("^/characters/([^/]+)$")
         private val SECONDS = Regex("""(\d+(?:\.\d+)?)\s*sec""")
     }
 }

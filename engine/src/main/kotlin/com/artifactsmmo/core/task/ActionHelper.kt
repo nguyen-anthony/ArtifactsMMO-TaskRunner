@@ -4,8 +4,10 @@ import com.artifactsmmo.client.ArtifactsMMOClient
 import com.artifactsmmo.client.ArtifactsApiException
 import com.artifactsmmo.client.models.Character
 import com.artifactsmmo.client.models.EquipmentRequest
+import com.artifactsmmo.client.models.GrandExchangeOrder
 import com.artifactsmmo.client.models.MapInfo
 import com.artifactsmmo.client.models.NPCItem
+import com.artifactsmmo.client.models.PendingItem
 import com.artifactsmmo.client.models.SimpleItem
 import com.artifactsmmo.client.models.Item
 import com.artifactsmmo.client.utils.CharacterUtils
@@ -60,6 +62,9 @@ class ActionHelper(
 
     /** Fight food settings (loaded by the engine; see [FoodPlanner]). */
     @Volatile var foodConfig: FoodConfig = FoodConfig()
+
+    /** Task Master item-task skip list (loaded by the engine). */
+    @Volatile var taskMasterConfig: TaskMasterConfig = TaskMasterConfig()
 
     /** Bank quantity of [itemCode] that Task Master may use (above its reserve). */
     fun bankQuantityAboveReserve(itemCode: String): Int =
@@ -1064,7 +1069,7 @@ class ActionHelper(
             } catch (_: Exception) {
                 continue
             }
-            if (item.level > char.level) continue
+            if (!ItemLevel.usableAt(char, item)) continue
             val healEffect = item.effects.find { it.code == "heal" }
             if (healEffect != null && healEffect.value > 0) {
                 if (bestFood == null || healEffect.value > bestFood.second) {
@@ -1094,7 +1099,7 @@ class ActionHelper(
             } catch (_: Exception) {
                 continue
             }
-            if (item.level > char.level) continue
+            if (!ItemLevel.usableAt(char, item)) continue
             val healEffect = item.effects.find { it.code == "heal" }
             if (healEffect != null && healEffect.value > 0) {
                 if (bestFood == null || healEffect.value > bestFood.second) {
@@ -1213,6 +1218,77 @@ class ActionHelper(
      */
     suspend fun npcSell(characterName: String, itemCode: String, quantity: Int): Character {
         val result = client.npc.sellItem(characterName, itemCode, quantity)
+        waitForCooldown(result.cooldown.expiration)
+        return result.character
+    }
+
+    // ── Grand Exchange ──
+
+    /** Walk to the nearest Grand Exchange tile (no-op if already there). */
+    suspend fun navigateToGrandExchange(name: String, char: Character): Character {
+        val tile = findNearest(char, "grand_exchange")
+            ?: throw IllegalStateException("No reachable Grand Exchange tile")
+        return if (isAt(char, tile.x, tile.y) && char.layer == tile.layer) char else navigateWithTeleport(name, char, tile)
+    }
+
+    /** Open GE orders for [itemCode] of [type] ("sell" / "buy"), all pages (capped). */
+    suspend fun geOrders(itemCode: String?, type: String, maxPages: Int = 5): List<GrandExchangeOrder> {
+        val out = mutableListOf<GrandExchangeOrder>()
+        var page = 1
+        while (page <= maxPages) {
+            val res = client.grandExchange.getOrders(itemCode = itemCode, type = type, page = page, size = 100)
+            out += res.data
+            if (page >= (res.pages ?: 1)) break
+            page++
+        }
+        return out
+    }
+
+    /** This account's open GE orders ([type] null = both). */
+    suspend fun geMyOrders(itemCode: String? = null, type: String? = null): List<GrandExchangeOrder> =
+        client.grandExchange.getMyOrders(itemCode = itemCode, type = type, size = 100).data
+
+    /** Character must be at the GE. */
+    suspend fun geCreateSellOrder(name: String, itemCode: String, quantity: Int, price: Int): Character {
+        val result = client.grandExchange.createSellOrder(name, itemCode, quantity, price)
+        waitForCooldown(result.cooldown.expiration)
+        return result.character
+    }
+
+    /** Character must be at the GE. */
+    suspend fun geCreateBuyOrder(name: String, itemCode: String, quantity: Int, price: Int): Character {
+        val result = client.grandExchange.createBuyOrder(name, itemCode, quantity, price)
+        waitForCooldown(result.cooldown.expiration)
+        return result.character
+    }
+
+    /** Buy from a sell order. Character must be at the GE. */
+    suspend fun geBuy(name: String, orderId: String, quantity: Int): Character {
+        val result = client.grandExchange.buyOrder(name, orderId, quantity)
+        waitForCooldown(result.cooldown.expiration)
+        return result.character
+    }
+
+    /** Sell into a buy order. Character must be at the GE. */
+    suspend fun geFill(name: String, orderId: String, quantity: Int): Character {
+        val result = client.grandExchange.fillBuyOrder(name, orderId, quantity)
+        waitForCooldown(result.cooldown.expiration)
+        return result.character
+    }
+
+    /** Cancel an own order. Character must be at the GE. */
+    suspend fun geCancel(name: String, orderId: String): Character {
+        val result = client.grandExchange.cancelOrder(name, orderId)
+        waitForCooldown(result.cooldown.expiration)
+        return result.character
+    }
+
+    /** The account's unclaimed pending items. */
+    suspend fun pendingItems(): List<PendingItem> = client.grandExchange.getPendingItems(size = 100).data
+
+    /** Claim a pending item into the inventory (works anywhere). */
+    suspend fun claimPendingItem(name: String, pendingId: String): Character {
+        val result = client.grandExchange.claimPendingItem(name, pendingId)
         waitForCooldown(result.cooldown.expiration)
         return result.character
     }
@@ -1416,9 +1492,49 @@ class ActionHelper(
         // Check if already equipped
         if (char.weaponSlot == bestTool.code) return char
 
-        // Equipping over the current weapon unequips it automatically.
+        // Equipping over the current weapon unequips it first, which needs inventory room.
+        if (!hasRoomToSwapWeapon(char)) {
+            println("[$name] ensureToolEquipped: inventory full, can't swap ${char.weaponSlot} for ${bestTool.code} yet")
+            return char
+        }
         char = equip(name, bestTool.code, "weapon")
         return char
+    }
+
+    /**
+     * Equipping over a weapon makes the API unequip it into the inventory before equipping the
+     * new one, so the swap fails (inventory full) unless there is room for one more item.
+     */
+    fun hasRoomToSwapWeapon(char: Character): Boolean =
+        char.weaponSlot.isEmpty() || char.inventory.sumOf { it.quantity } < char.inventoryMaxItems
+
+    /**
+     * Craft [quantity] actions of [itemCode] with the best crafting tool for [skill] (cooking).
+     * If a better tool is in the inventory but the inventory is too full to swap it in, craft
+     * just enough first to free room, then equip the tool and craft the rest.
+     */
+    suspend fun craftWithBestTool(
+        name: String,
+        skill: String,
+        itemCode: String,
+        quantity: Int,
+        char: Character,
+    ): com.artifactsmmo.client.models.SkillData {
+        var current = ensureCraftingToolEquipped(name, skill, char, allowBank = false)
+        var left = quantity
+        val tool = if (skill in ToolEffects.CRAFTING_TOOL_SKILLS) findBestToolInInventory(current, skill) else null
+        if (tool != null && current.weaponSlot != tool.code && !hasRoomToSwapWeapon(current)) {
+            val recipe = runCatching { getItem(itemCode).craft }.getOrNull()
+            val freedPerCraft = recipe?.let { r -> r.items.sumOf { it.quantity } - (r.quantity ?: 1) } ?: 0
+            val needed = current.inventory.sumOf { it.quantity } - current.inventoryMaxItems + 1
+            val first = if (freedPerCraft > 0) (needed + freedPerCraft - 1) / freedPerCraft else 0
+            if (first in 1 until left) {
+                val result = craft(name, itemCode, first)
+                left -= first
+                current = ensureToolEquipped(name, skill, existingChar = result.character)
+            }
+        }
+        return craft(name, itemCode, left)
     }
 
     /**
@@ -1430,7 +1546,8 @@ class ActionHelper(
     suspend fun ensureCraftingToolEquipped(name: String, skill: String, char: Character, allowBank: Boolean): Character {
         if (skill !in ToolEffects.CRAFTING_TOOL_SKILLS) return char
         var current = char
-        if (allowBank) {
+        // Withdrawing needs room for the tool, and the swap needs room for the old weapon.
+        if (allowBank && current.inventory.sumOf { it.quantity } + 2 <= current.inventoryMaxItems) {
             val upgrade = runCatching { findReadyMadeToolInBank(current, skill) }.getOrNull()
             if (upgrade != null) current = bankWithdrawItems(name, listOf(SimpleItem(upgrade.tool.code, 1)))
         }
@@ -1781,7 +1898,7 @@ class ActionHelper(
 
         // Fetch all items of this type from cache, filter by character level
         val allItems = try {
-            contentCache.getItemsByType(slotInfo.itemType).filter { it.level <= char.level }
+            contentCache.getItemsByType(slotInfo.itemType).filter { ItemLevel.usableAt(char, it) }
         } catch (_: Exception) { emptyList() }
 
         // Exclude currently equipped item and tools (subtype == "tool")

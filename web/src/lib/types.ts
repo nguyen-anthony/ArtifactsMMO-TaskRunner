@@ -49,6 +49,14 @@ export type TaskSpec =
   | { kind: 'event_fight'; eventCode: string; monsterCode: string; map: EventMap; monsterName?: string; equip?: EquipPlan[]; utilities?: UtilityPlan[] }
   | { kind: 'daily_offering'; categories?: string[]; offeringId?: string | null }
   | { kind: 'toolkit_sync' }
+  /** Sell from the bank on the GE. price = fixed price, or the floor when undercut is on. */
+  | { kind: 'ge_sell'; itemCode: string; quantity: number; price: number; undercut?: boolean; fillBuyOrders?: boolean; buyOrderId?: string | null; itemName?: string }
+  /** Buy existing GE listings at <= maxPrice (gold from the bank above keepBankGold); purchases are banked. */
+  | { kind: 'ge_buy'; itemCode: string; quantity: number; maxPrice: number; orderId?: string | null; itemName?: string; keepBankGold?: number }
+  | { kind: 'ge_buy_order'; itemCode: string; quantity: number; price: number; itemName?: string }
+  | { kind: 'ge_cancel'; orderId: string; itemCode?: string; itemName?: string }
+  /** Empty pendingIds = claim everything pending. */
+  | { kind: 'ge_claim'; pendingIds?: string[] }
 
 export type StopCondition =
   | { kind: 'count'; target: number }
@@ -151,12 +159,16 @@ export type GearFocus = 'AUTO' | 'PROSPECTING' | 'WISDOM'
 /** Mirrors engine `GearFocusConfig` (config kind `gear_focus`, key `default`). */
 export interface GearFocusConfig { prospectFor: string[] }
 
+/** Mirrors engine `TaskMasterConfig` (config kind `task_master`): item tasks to cancel and re-roll. */
+export interface TaskMasterConfig { skipItems: string[]; skipIngredients: boolean }
 /** Mirrors engine `FoodConfig` (config kind `food`, key `default`). maxFood 0 = no cap. */
 export interface FoodConfig {
   adaptive: boolean
   lootReserveFights: number
   minFood: number
   maxFood: number
+  /** Food carried for this many fights when food runs out before loot room (0 = fill the room). */
+  fightsPerTrip: number
   healSafety: number
   restWhenCheaper: boolean
 }
@@ -259,6 +271,29 @@ export interface GePrice {
   highestBuy?: number | null
   buyQuantity: number
 }
+
+export interface GeOrder { id: string; type: 'sell' | 'buy' | string; account?: string | null; code: string; quantity: number; price: number; createdAt: string; mine: boolean }
+export interface GeOrdersPage { orders: GeOrder[]; page: number; pages: number; total: number }
+/** GET /api/ge/market/{code}: listings cheapest first, buy orders best first. */
+export interface GeMarket { code: string; sells: GeOrder[]; buys: GeOrder[]; recentSales: { price: number; quantity: number; soldAt: string }[] }
+export interface GePending { id: string; source: string; description: string; gold: number; items: ItemQty[]; createdAt?: string | null }
+export interface GeHistory { orderId: string; seller: string; buyer: string; code: string; quantity: number; price: number; soldAt: string }
+/** Mirrors engine `GeSellRule`. */
+export interface GeSellRule {
+  itemCode: string; itemName?: string; enabled: boolean; keep: number; batch: number; minPrice: number
+  undercut: boolean; fillBuyOrders: boolean; maxOpenOrders: number
+}
+/** Mirrors engine `GeBuyRule`. dailyCap 0 = unlimited. */
+export interface GeBuyRule {
+  itemCode: string; itemName?: string; enabled: boolean; maxPrice: number; targetQuantity: number; batch: number
+  goldFloor: number; dailyCap: number
+}
+/** Mirrors engine `GeConfig` (config kind `ge`). */
+export interface GeConfig {
+  autoClaim: boolean; claimPriority: number; autoTrade: boolean; dryRun: boolean; priority: number
+  sellRules: GeSellRule[]; buyRules: GeBuyRule[]
+}
+export interface GeConfigState { config: GeConfig; lastDecisions: string[]; lastTickMillis: number }
 
 /** Mirrors engine `BankThreshold` (config kind `threshold`, keyed by item code). */
 export interface BankThreshold {

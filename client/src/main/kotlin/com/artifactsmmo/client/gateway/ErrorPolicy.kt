@@ -49,6 +49,8 @@ object ErrorPolicy {
         462 -> ErrorAction.Replan(ReplanReason.BANK_FULL)
         496 -> ErrorAction.Replan(ReplanReason.CONDITION_NOT_MET)
         567, 564 -> ErrorAction.Replan(ReplanReason.NOT_ACTIVE) // raid not active / event gone
+        434 -> ErrorAction.Replan(ReplanReason.NOT_ACTIVE)       // GE order no longer holds that many items
+        // Fail (default): 433 too many GE orders, 435 trading with yourself, 437 item can't be sold, 438 not your order
         // Account
         451, 452, 453, 454 -> ErrorAction.Fatal
         // Everything else (404, 422, 493 skill too low, 472/473/476 bad item, …)

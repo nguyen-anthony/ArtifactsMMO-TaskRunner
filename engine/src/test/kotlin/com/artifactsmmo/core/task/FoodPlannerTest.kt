@@ -23,11 +23,12 @@ class FoodPlannerTest {
     }
 
     @Test
-    fun `eating faster than looting fills the room minus the loot reserve`() {
-        // reserve = ceil(1 loot/fight * 3) = 3
+    fun `eating faster than looting carries food for fightsPerTrip fights`() {
+        // 5 food per fight x 25 fights = 125, capped by the room minus the loot reserve.
+        assertEquals(125, FoodPlanner.target(200, rates(10, 50, 10)))
         assertEquals(97, FoodPlanner.target(100, rates(10, 50, 10)))
-        // no loot still keeps one unit free so the full-inventory check doesn't trip immediately
-        assertEquals(99, FoodPlanner.target(100, rates(10, 50, 0)))
+        // fightsPerTrip = 0 keeps the old fill-the-room behaviour (minus one free unit)
+        assertEquals(99, FoodPlanner.target(100, rates(10, 50, 0), FoodConfig(fightsPerTrip = 0)))
     }
 
     @Test

@@ -5,9 +5,12 @@
   import { live } from '../lib/live.svelte'
   import BankThresholds from '../components/BankThresholds.svelte'
   import BankCleanup from '../components/BankCleanup.svelte'
+  import GeSellDialog from '../components/GeSellDialog.svelte'
+  import GeRules from '../components/GeRules.svelte'
   import type { CharacterDto, RateWindow } from '../lib/types'
 
   let thresholdEdit = $state<string | null>(null)
+  let selling = $state<string | null>(null)
 
   let items = $state<{ code: string; quantity: number }[]>([])
   let rates = $state<Record<string, RateWindow[]>>({})
@@ -72,7 +75,9 @@
   // Only weapon/gear/jewelry crafts can be recycled; code -> { name, craftSkill }.
   const RECYCLABLE = new Set(['weaponcrafting', 'gearcrafting', 'jewelrycrafting'])
   let recyclable = $state<Record<string, { name: string; craftSkill: string }>>({})
+  let itemNames = $state<Record<string, string>>({})
   catalog().then((c) => {
+    itemNames = Object.fromEntries(c.items.map((i) => [i.code, i.name]))
     recyclable = Object.fromEntries(
       c.items.filter((i) => i.craftSkill && RECYCLABLE.has(i.craftSkill))
         .map((i) => [i.code, { name: i.name, craftSkill: i.craftSkill! }]),
@@ -129,6 +134,8 @@
 
 <BankCleanup {target} />
 
+<GeRules mode="sell" />
+
 <div class="row" style="margin-bottom:12px">
   <label>Search <input bind:value={filter} placeholder="item code" /></label>
   <label>Character
@@ -147,9 +154,16 @@
         <tr><td>{i.code}</td><td>{i.quantity}</td><td>
           <button onclick={() => withdraw(i.code)}>Withdraw</button>
           {#if recyclable[i.code]}<button onclick={() => recycle(i.code, i.quantity)}>Recycle</button>{/if}
+          <button onclick={() => (selling = i.code)}>Sell on GE</button>
           <button onclick={() => { thresholdEdit = i.code; window.scrollTo({ top: 0, behavior: 'smooth' }) }}>Threshold</button>
         </td></tr>
       {/each}
     </tbody>
   </table>
 </div>
+
+{#if selling}
+  <GeSellDialog code={selling} name={itemNames[selling] ?? selling} have={items.find((i) => i.code === selling)?.quantity ?? 0}
+    characters={characters.map((c) => c.name)} bind:target bind:priority={taskPriority}
+    onclose={() => (selling = null)} onqueued={(m) => (message = m)} />
+{/if}

@@ -175,6 +175,58 @@ sealed class TaskSpec {
     @Serializable @SerialName("toolkit_sync")
     data object ToolKitSync : TaskSpec()
 
+    /**
+     * Sell bank (and inventory) copies of an item on the Grand Exchange. With [buyOrderId] the
+     * items go into that buy order only. Otherwise, if [fillBuyOrders], buy orders paying at
+     * least [price] are filled first; the rest is listed in sell orders of <= 100. [undercut]:
+     * list at 1 gold below the cheapest other listing, never below [price]; else at [price].
+     */
+    @Serializable @SerialName("ge_sell")
+    data class GeSell(
+        val itemCode: String,
+        val quantity: Int,
+        val price: Int,
+        val undercut: Boolean = true,
+        val fillBuyOrders: Boolean = false,
+        val buyOrderId: String? = null,
+        val itemName: String = itemCode,
+    ) : TaskSpec()
+
+    /**
+     * Buy up to [quantity] from existing GE sell orders at <= [maxPrice] each (cheapest first,
+     * or only [orderId]); gold comes from the bank (never below [keepBankGold]), purchases are banked.
+     */
+    @Serializable @SerialName("ge_buy")
+    data class GeBuy(
+        val itemCode: String,
+        val quantity: Int,
+        val maxPrice: Int,
+        val orderId: String? = null,
+        val itemName: String = itemCode,
+        val keepBankGold: Int = 0,
+    ) : TaskSpec()
+
+    /** Place a GE buy order (gold from the bank is locked; fills arrive as pending items). */
+    @Serializable @SerialName("ge_buy_order")
+    data class GeBuyOrder(
+        val itemCode: String,
+        val quantity: Int,
+        val price: Int,
+        val itemName: String = itemCode,
+    ) : TaskSpec()
+
+    /** Cancel one of the account's GE orders; returned items/gold are banked. */
+    @Serializable @SerialName("ge_cancel")
+    data class GeCancel(
+        val orderId: String,
+        val itemCode: String = "",
+        val itemName: String = itemCode,
+    ) : TaskSpec()
+
+    /** Claim pending items ([pendingIds] empty = all of them) and bank them. */
+    @Serializable @SerialName("ge_claim")
+    data class GeClaim(val pendingIds: List<String> = emptyList()) : TaskSpec()
+
     /** The event code if this is an event task (used to stop it when the event ends). */
     fun eventCodeOrNull(): String? = when (this) {
         is EventGather -> eventCode
@@ -200,7 +252,8 @@ sealed class TaskSpec {
             "GoldDeposit" to "gold_deposit", "GoldWithdraw" to "gold_withdraw", "NpcBuy" to "npc_buy",
             "BossFight" to "boss_fight", "EventGather" to "event_gather", "EventNpc" to "event_npc",
             "EventFight" to "event_fight", "DailyOffering" to "daily_offering",
-                        "ToolKitSync" to "toolkit_sync",
+            "ToolKitSync" to "toolkit_sync", "GeSell" to "ge_sell", "GeBuy" to "ge_buy",
+            "GeBuyOrder" to "ge_buy_order", "GeCancel" to "ge_cancel", "GeClaim" to "ge_claim",
         )
     }
 }

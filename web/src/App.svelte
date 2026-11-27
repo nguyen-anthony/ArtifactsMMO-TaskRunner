@@ -21,6 +21,7 @@
   import Offerings from './pages/Offerings.svelte'
   import Loadouts from './pages/Loadouts.svelte'
   import ToolKit from './pages/ToolKit.svelte'
+  import GrandExchange from './pages/GrandExchange.svelte'
 
   // Map of route -> component. The nav bar is generated from this too.
   const pages = {
@@ -31,6 +32,7 @@
     configs: { title: 'Events & raids', component: Configs },
     offerings: { title: 'Offerings', component: Offerings },
     bank: { title: 'Bank', component: Bank },
+    ge: { title: 'Grand Exchange', component: GrandExchange },
     loadouts: { title: 'Loadouts', component: Loadouts },
     toolkit: { title: 'Tool kit', component: ToolKit },
     logs: { title: 'Logs', component: Logs },

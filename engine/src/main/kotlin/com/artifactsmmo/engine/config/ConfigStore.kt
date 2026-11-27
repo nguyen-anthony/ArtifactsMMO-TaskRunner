@@ -4,9 +4,11 @@ import com.artifactsmmo.core.task.BankThreshold
 import com.artifactsmmo.core.task.CleanupConfig
 import com.artifactsmmo.core.task.EventConfig
 import com.artifactsmmo.core.task.FoodConfig
+import com.artifactsmmo.core.task.GeConfig
 import com.artifactsmmo.core.task.GearFocusConfig
 import com.artifactsmmo.core.task.OfferingConfig
 import com.artifactsmmo.core.task.RaidConfig
+import com.artifactsmmo.core.task.TaskMasterConfig
 import com.artifactsmmo.core.task.ThresholdSettings
 import com.artifactsmmo.core.task.ToolKitConfig
 import kotlinx.serialization.KSerializer
@@ -33,6 +35,8 @@ object ConfigKinds {
     const val GEAR_FOCUS = "gear_focus"
     const val FOOD = "food"
     const val CLEANUP = "cleanup"
+    const val GE = "ge"
+    const val TASK_MASTER = "task_master"
 }
 
 private val configJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -78,6 +82,15 @@ class TypedConfigs(private val store: ConfigStore) {
     suspend fun putGearFocus(c: GearFocusConfig) =
         store.put(ConfigKinds.GEAR_FOCUS, GearFocusConfig.KEY, configJson.encodeToJsonElement(GearFocusConfig.serializer(), c))
 
+    /** Task Master item-task skip list; defaults when missing or unreadable. */
+    suspend fun taskMaster(): TaskMasterConfig =
+        store.list(ConfigKinds.TASK_MASTER)[TaskMasterConfig.KEY]
+            ?.let { runCatching { configJson.decodeFromJsonElement(TaskMasterConfig.serializer(), it) }.getOrNull() }
+            ?: TaskMasterConfig()
+
+    suspend fun putTaskMaster(c: TaskMasterConfig) =
+        store.put(ConfigKinds.TASK_MASTER, TaskMasterConfig.KEY, configJson.encodeToJsonElement(TaskMasterConfig.serializer(), c.sanitized()))
+
     /** Fight food settings; defaults when missing or unreadable. */
     suspend fun food(): FoodConfig =
         store.list(ConfigKinds.FOOD)[FoodConfig.KEY]
@@ -95,6 +108,15 @@ class TypedConfigs(private val store: ConfigStore) {
 
     suspend fun putCleanup(c: CleanupConfig) =
         store.put(ConfigKinds.CLEANUP, CleanupConfig.KEY, configJson.encodeToJsonElement(CleanupConfig.serializer(), c.sanitized()))
+
+    /** Grand Exchange automation; defaults when missing or unreadable. */
+    suspend fun ge(): GeConfig =
+        store.list(ConfigKinds.GE)[GeConfig.KEY]
+            ?.let { runCatching { configJson.decodeFromJsonElement(GeConfig.serializer(), it) }.getOrNull() }
+            ?: GeConfig()
+
+    suspend fun putGe(c: GeConfig) =
+        store.put(ConfigKinds.GE, GeConfig.KEY, configJson.encodeToJsonElement(GeConfig.serializer(), c.sanitized()))
 
     suspend fun putOffering(c: OfferingConfig) =
         store.put(ConfigKinds.OFFERING, c.character, configJson.encodeToJsonElement(OfferingConfig.serializer(), c))

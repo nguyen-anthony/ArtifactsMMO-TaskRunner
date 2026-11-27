@@ -882,7 +882,7 @@ class GearOptimizer(
             try {
                 val item = helper.contentCache.getItemOrNull(code) ?: return@mapNotNull null
                 if (item.type != "utility") return@mapNotNull null
-                if (item.level > char.level) return@mapNotNull null
+                if (!ItemLevel.usableAt(char, item)) return@mapNotNull null
                 if (item.effects.none { it.code in UTILITY_EFFECT_CODES }) return@mapNotNull null
                 item
             } catch (_: Exception) { null }
@@ -1056,7 +1056,7 @@ class GearOptimizer(
     suspend fun findBestWeapon(char: Character, monsterCode: String): ActionHelper.EquipAction? {
         val allWeapons = try {
             helper.contentCache.getItemsByType("weapon").filter {
-                it.level <= char.level && it.subtype != "tool"
+                ItemLevel.usableAt(char, it) && it.subtype != "tool"
             }
         } catch (_: Exception) { return null }
 

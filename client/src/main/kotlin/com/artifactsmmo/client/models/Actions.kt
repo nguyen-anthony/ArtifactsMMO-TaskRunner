@@ -99,6 +99,26 @@ data class GECancelOrderRequest(
     val id: String
 )
 
+/** One unclaimed pending item (`GET /my/pending_items`): GE buy-order fills, achievements, events... */
+@Serializable
+data class PendingItem(
+    val id: String,
+    val account: String = "",
+    val source: String = "",
+    @SerialName("source_id") val sourceId: String? = null,
+    val description: String = "",
+    val gold: Int = 0,
+    val items: List<SimpleItem> = emptyList(),
+    @SerialName("created_at") val createdAt: String? = null,
+)
+
+@Serializable
+data class ClaimPendingItemData(
+    val cooldown: Cooldown,
+    val item: PendingItem,
+    val character: Character,
+)
+
 @Serializable
 data class Bank(
     val slots: Int,
@@ -132,7 +152,7 @@ data class GrandExchangeOrder(
     val id: String,
     /** Older API name for [account]. */
     val seller: String = "",
-    val account: String = "",
+    val account: String? = null,
     /** "sell" or "buy". */
     val type: String = "sell",
     val code: String,
@@ -165,7 +185,8 @@ data class GEOrderCreated(
     val quantity: Int,
     val price: Int,
     @SerialName("total_price") val totalPrice: Int,
-    val tax: Int
+    /** Dropped from the API in v8; kept for older payloads. */
+    val tax: Int = 0
 )
 
 @Serializable

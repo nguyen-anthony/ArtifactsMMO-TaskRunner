@@ -4,6 +4,7 @@ import com.artifactsmmo.core.task.CleanupConfig
 import com.artifactsmmo.core.task.CleanupReport
 import com.artifactsmmo.core.task.FoodConfig
 import com.artifactsmmo.core.task.GearFocusConfig
+import com.artifactsmmo.core.task.TaskMasterConfig
 import com.artifactsmmo.core.task.ToolKitConfig
 import com.artifactsmmo.core.task.ToolKitPlan
 import com.artifactsmmo.engine.config.TypedConfigs
@@ -45,6 +46,15 @@ fun Route.toolKitRoutes(b: ApiBackend) {
             configs.putGearFocus(c.copy(prospectFor = c.prospectFor.map(String::trim).filter(String::isNotEmpty).distinct()))
             b.engine?.reloadGearFocus()
             call.respond(configs.gearFocus())
+        }
+    }
+    /** Task Master item tasks to cancel and re-roll (see TaskMasterConfig). */
+    route("/task-master-config") {
+        get { call.respond(configs.taskMaster()) }
+        put {
+            configs.putTaskMaster(call.receive<TaskMasterConfig>())
+            b.engine?.reloadTaskMaster()
+            call.respond(configs.taskMaster())
         }
     }
     /** Fight food sizing / heal timing (see FoodPlanner). */

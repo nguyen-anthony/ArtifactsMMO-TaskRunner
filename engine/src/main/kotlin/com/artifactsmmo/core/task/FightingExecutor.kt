@@ -103,7 +103,20 @@ class FightingExecutor(private val helper: ActionHelper) {
             onStatus("Optimization failed: ${e.message}")
             return null
         }
+        return applyLoadout(characterName, monsterCode, result, onStatus)
+    }
 
+    /**
+     * Apply an already computed loadout: bank the inventory (keeping what the plan uses),
+     * equip gear and utilities, bank swapped-out gear, then mark it optimized.
+     */
+    suspend fun applyLoadout(
+        characterName: String,
+        monsterCode: String,
+        result: GearOptimizer.OptimizationResult,
+        onStatus: (String) -> Unit,
+    ): GearOptimizer.OptimizationResult {
+        val char = helper.refreshCharacter(characterName)
         val plannedUtilityCodes = result.utilityActions.filter { it.quantity > 0 }.map { it.itemCode }.toSet()
         val keep = result.equipActions.filter { it.source == "inventory" }.map { it.itemCode }.toSet() +
             plannedUtilityCodes
@@ -374,7 +387,7 @@ class FightingExecutor(private val helper: ActionHelper) {
     private suspend fun combatHeal(char: com.artifactsmmo.client.models.Character, code: String): Int? {
         if (code in ActionHelper.FOOD_EXCLUDED_FROM_COMBAT) return null
         val item = try { helper.contentCache.getItemOrNull(code) } catch (_: Exception) { null } ?: return null
-        if (item.type != "consumable" || item.level > char.level) return null
+        if (item.type != "consumable" || !ItemLevel.usableAt(char, item)) return null
         return item.effects.firstOrNull { it.code == "heal" }?.value?.takeIf { it > 0 }
     }
 
@@ -690,7 +703,7 @@ class FightingExecutor(private val helper: ActionHelper) {
         val plannedUtilities = helper.alignUtilitySlots(char, task.utilityActions)
         // Planned utility potions waiting in inventory for a refill are supplies, not loot.
         val protectedCodes = task.reservePotions.keys + setOfNotNull(task.foodCode) +
-            plannedUtilities.map { it.itemCode }
+            plannedUtilities.map { it.itemCode } + TeleportAdvisor.RETURN_POTION_PREFERENCE
         val nonProtectedUsed = char.inventory
             .filter { it.quantity > 0 && it.code !in protectedCodes }
             .sumOf { it.quantity }
@@ -912,7 +925,8 @@ class FightingExecutor(private val helper: ActionHelper) {
             task.utilityActions.filter { it.quantity > 0 }.map { it.itemCode } +
             setOfNotNull(task.foodCode) +
             task.transitionCosts.keys +
-            task.spareKeys.keys
+            task.spareKeys.keys +
+            TeleportAdvisor.RETURN_POTION_PREFERENCE
         val lootToDeposit = char.inventory
             .filter { it.quantity > 0 && it.code !in keepCodes }
             .map { com.artifactsmmo.client.models.SimpleItem(it.code, it.quantity) }
@@ -989,8 +1003,9 @@ class FightingExecutor(private val helper: ActionHelper) {
             char = helper.refreshCharacter(characterName)
             val currentFood = helper.getItemQuantity(char, task.foodCode)
             val otherUnits = char.inventory.filter { it.code != task.foodCode }.sumOf { it.quantity }
+            // Same 10% slack as regular fights, so a stray item doesn't trip the full check at once.
             val learned = FoodPlanner.target(
-                char.inventoryMaxItems - otherUnits, fightRates.get(characterName, task.monsterCode), helper.foodConfig,
+                usableUnits(char) - otherUnits, fightRates.get(characterName, task.monsterCode), helper.foodConfig,
             )
             val wanted = learned ?: task.foodQuantity
             val toWithdraw = (wanted - currentFood)
@@ -999,6 +1014,11 @@ class FightingExecutor(private val helper: ActionHelper) {
             if (toWithdraw > 0) {
                 onStatus("Restocking food (${toWithdraw}x ${task.foodCode}${learned?.let { ", target $it" } ?: ""})...")
                 helper.bankWithdrawItems(characterName, listOf(com.artifactsmmo.client.models.SimpleItem(task.foodCode, toWithdraw)))
+            } else if (learned != null && currentFood > learned) {
+                // Over-stocked (older loads or a smaller learned target): return the excess for loot room.
+                val excess = currentFood - learned
+                onStatus("Banking ${excess}x surplus ${task.foodCode} (target $learned)...")
+                helper.bankDepositItems(characterName, listOf(com.artifactsmmo.client.models.SimpleItem(task.foodCode, excess)))
             }
         }
 

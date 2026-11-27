@@ -33,6 +33,55 @@ class TaskMasterCraftToolTest {
 
     @Test
     fun cookingTaskItemEquipsCookingToolBeforeCrafting() = runTest {
+        val (requests, outcome) = runStep(TaskMasterConfig())
+        assertTrue(requests.any { it.contains("/action/equip") && it.contains("copper_spatula") },
+            "should equip the cooking tool before crafting: $requests / $outcome")
+        assertTrue(requests.none { it.contains("/action/task/cancel") }, "nothing skip-listed: $requests")
+    }
+
+    @Test
+    fun skipListedTaskItemIsCancelled() = runTest {
+        val (requests, _) = runStep(TaskMasterConfig(skipItems = listOf("cooked_gudgeon")))
+        assertTrue(requests.any { it.contains("/action/task/cancel") }, "skip-listed item task should be cancelled: $requests")
+        assertTrue(requests.none { it.contains("/action/equip") || it.contains("/action/crafting") }, "no work on it: $requests")
+    }
+
+    @Test
+    fun skipListedIngredientCancelsOnlyWhenEnabled() = runTest {
+        val (cancelled, _) = runStep(TaskMasterConfig(skipItems = listOf("gudgeon")))
+        assertTrue(cancelled.any { it.contains("/action/task/cancel") }, "ingredient on skip list: $cancelled")
+        val (kept, _) = runStep(TaskMasterConfig(skipItems = listOf("gudgeon"), skipIngredients = false))
+        assertTrue(kept.none { it.contains("/action/task/cancel") }, "ingredient matching off: $kept")
+    }
+
+    @Test
+    fun cookingToolSwapWaitsForInventoryRoom() = runTest {
+        val (full, _) = equipToolWith(gudgeon = 98) // 98 + spatula + coin = 100/100
+        assertTrue(full.none { it.contains("/action/equip") }, "no room to unequip the net: $full")
+        val (room, _) = equipToolWith(gudgeon = 97)
+        assertTrue(room.any { it.contains("/action/equip") && it.contains("copper_spatula") }, "room for the swap: $room")
+    }
+
+    private suspend fun kotlinx.coroutines.test.TestScope.equipToolWith(gudgeon: Int): Pair<List<String>, Result<Character>> {
+        val requests = mutableListOf<String>()
+        val (helper, _) = harness(TaskMasterConfig(), requests)
+        val char = character().copy(inventory = listOf(
+            InventorySlot(1, "gudgeon", gudgeon), InventorySlot(2, "copper_spatula", 1), InventorySlot(3, "tasks_coin", 1)))
+        val outcome = runCatching { helper.ensureCraftingToolEquipped("Ront", "cooking", char, allowBank = false) }
+        return requests to outcome
+    }
+
+    private suspend fun kotlinx.coroutines.test.TestScope.runStep(config: TaskMasterConfig): Pair<List<String>, Result<StepResult>> {
+        val requests = mutableListOf<String>()
+        val (helper, char) = harness(config, requests)
+        val executor = TaskMasterExecutor(helper, GatheringExecutor(helper), FightingExecutor(helper))
+
+        // The mock rejects every action, so the step errors out after its first one.
+        val outcome = runCatching { executor.executeStep("Ront", TaskType.TaskMaster(type = "items"), {}, previousChar = char) }
+        return requests to outcome
+    }
+
+    private fun kotlinx.coroutines.test.TestScope.harness(config: TaskMasterConfig, requests: MutableList<String>): Pair<ActionHelper, Character> {
         val spatula = Item(
             name = "Copper Spatula", code = "copper_spatula", level = 1, type = "weapon", subtype = "tool",
             description = "", tradeable = true,
@@ -47,7 +96,6 @@ class TaskMasterCraftToolTest {
         val spot = Resource(name = "Gudgeon Spot", code = "gudgeon_spot", skill = "fishing", level = 1,
             drops = listOf(DropRate(code = "gudgeon", rate = 1, minQuantity = 1, maxQuantity = 1)))
         val char = character()
-        val requests = mutableListOf<String>()
         val json = headersOf(HttpHeaders.ContentType, "application/json")
         val engine = MockEngine { req ->
             val path = req.url.encodedPath
@@ -69,18 +117,17 @@ class TaskMasterCraftToolTest {
             }
         }
         val client = ArtifactsMMOClient(token = "t", baseUrl = "http://test", engine = engine)
+        val taskMaster = MapInfo(
+            mapId = 2, name = "Task master", skin = "", x = 0, y = 0, layer = "overworld",
+            access = MapAccess(type = "standard"), interactions = MapInteraction(content = MapContent("tasks_master", "items")),
+        )
         val workshop = MapInfo(
             mapId = 1, name = "Kitchen", skin = "", x = 0, y = 0, layer = "overworld",
             access = MapAccess(type = "standard"), interactions = MapInteraction(content = MapContent("workshop", "cooking")),
         )
-        val helper = ActionHelper(client, ContentCache(client.content).apply { setMaps(listOf(workshop)) }, BankState(client, this))
-        val executor = TaskMasterExecutor(helper, GatheringExecutor(helper), FightingExecutor(helper))
-
-        // The mock rejects the equip/craft actions, so the step errors out after the tool attempt.
-        val outcome = runCatching { executor.executeStep("Ront", TaskType.TaskMaster(type = "items"), {}, previousChar = char) }
-
-        assertTrue(requests.any { it.contains("/action/equip") && it.contains("copper_spatula") },
-            "should equip the cooking tool before crafting: $requests / $outcome")
+        val helper = ActionHelper(client, ContentCache(client.content).apply { setMaps(listOf(workshop, taskMaster)) }, BankState(client, this))
+        helper.taskMasterConfig = config
+        return helper to char
     }
 
     private fun character() = Character(
@@ -108,6 +155,6 @@ class TaskMasterCraftToolTest {
         utility2Slot = "", utility2SlotQuantity = 0, bagSlot = "",
         task = "cooked_gudgeon", taskType = "items", taskProgress = 0, taskTotal = 10,
         inventoryMaxItems = 100,
-        inventory = listOf(InventorySlot(1, "gudgeon", 10), InventorySlot(2, "copper_spatula", 1)),
+        inventory = listOf(InventorySlot(1, "gudgeon", 10), InventorySlot(2, "copper_spatula", 1), InventorySlot(3, "tasks_coin", 1)),
     )
 }

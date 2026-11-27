@@ -37,7 +37,8 @@ object FoodPlanner {
         if (cfg.maxFood > 0) max = minOf(max, cfg.maxFood)
         val ideal = when {
             f <= 0.0 -> cfg.minFood
-            d <= f -> max
+            // Food runs out first: filling the room only leaves no slack for stray items.
+            d <= f -> if (cfg.fightsPerTrip > 0) ceil(f * cfg.fightsPerTrip).toInt() else max
             else -> ceil(capacity * f / d).toInt()
         }
         return ideal.coerceAtMost(max).coerceAtLeast(minOf(cfg.minFood, max))

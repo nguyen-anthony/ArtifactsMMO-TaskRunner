@@ -227,7 +227,7 @@ fun Route.apiRoutes(b: ApiBackend) {
         val snap = e.client.rateLimiter.snapshot()
         call.respond(RatesDto(snap.entries.associate { (cat, windows) ->
             cat.name.lowercase() to windows.map { (w, used) -> RateWindowDto(w.limit, w.durationMillis, used) }
-        }))
+        }, e.client.transport.stats.top(25).map { (k, n) -> PathCountDto(k, n) }))
     }
     get("/logs") {
         val e = b.engine ?: return@get call.engineDown()
@@ -250,7 +250,8 @@ fun Route.apiRoutes(b: ApiBackend) {
         fun <T> emit(event: String, s: KSerializer<T>, v: T) {
             out.trySend(ServerSentEvent(data = ApiJson.encodeToString(s, v), event = event))
         }
-        coroutineScope {
+        // A closed browser tab surfaces as an IOException on the next write; that's a normal end.
+        try { coroutineScope {
             val e = b.engine
             if (e != null) {
                 // Current state first, then changes.
@@ -272,6 +273,7 @@ fun Route.apiRoutes(b: ApiBackend) {
             // Keep proxies from closing an idle connection.
             launch { while (isActive) { delay(20_000); out.trySend(ServerSentEvent(comments = "ping")) } }
             for (ev in out) send(ev)
+        } } catch (_: java.io.IOException) {
         }
     }
 }

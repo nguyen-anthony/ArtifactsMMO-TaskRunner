@@ -36,6 +36,8 @@ class ArtifactsMMOClient(
     retry: RetryConfig = RetryConfig(),
     /** Override the HTTP engine (tests use Ktor's MockEngine). */
     engine: HttpClientEngine? = null,
+    /** How long `GET /characters/{name}` may be answered from the last observed state; 0 disables. */
+    characterCacheTtlMillis: Long = 60_000,
 ) : AutoCloseable {
 
     private val config = ArtifactsClientConfig(
@@ -49,7 +51,8 @@ class ArtifactsMMOClient(
     private val httpClient: HttpClient = HttpClientFactory(config, engine).create()
 
     /** The gateway every service call goes through (rate limits, retries, cooldowns). */
-    val transport = ApiTransport(httpClient, rateLimiter, cooldowns, retry)
+    val transport = ApiTransport(httpClient, rateLimiter, cooldowns, retry,
+        characterCache = com.artifactsmmo.client.gateway.CharacterCache(characterCacheTtlMillis))
 
     /**
      * Character management service

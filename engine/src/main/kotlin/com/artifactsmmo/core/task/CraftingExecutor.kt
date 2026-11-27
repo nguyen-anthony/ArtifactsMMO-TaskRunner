@@ -265,7 +265,7 @@ class CraftingExecutor(private val helper: ActionHelper) {
         val producedItems = actualBatch * yieldPerCraft
         onStatus(if (yieldPerCraft > 1) "Crafting ${actualBatch}x ${task.itemName} (${producedItems} items)..."
                  else "Crafting ${actualBatch}x ${task.itemName}...")
-        val craftResult = helper.craft(characterName, task.itemCode, actualBatch)
+        val craftResult = helper.craftWithBestTool(characterName, task.skill, task.itemCode, actualBatch, char)
 
         return when (task.mode) {
             CraftMode.RECYCLE -> handleRecyclePostCraft(characterName, task, producedItems, onStatus)

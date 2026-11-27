@@ -24,6 +24,20 @@ suspend fun toolHolderOf(char: Character, itemOf: suspend (String) -> Item?): To
 }
 
 /**
+ * Tools [char] can take without crowding out its work: free units above a 10% slack (plus
+ * [depositedUnits] banked first), and free slots (each tool needs its own).
+ */
+internal fun toolRoom(char: Character, depositedUnits: Int = 0): Int {
+    val used = char.inventory.filter { it.quantity > 0 && it.code.isNotEmpty() }.sumOf { it.quantity }
+    val slack = (char.inventoryMaxItems + 9) / 10
+    val freeUnits = char.inventoryMaxItems - used + depositedUnits - slack
+    // The API lists every slot (empty ones with a blank code); an empty list means unknown.
+    val freeSlots = if (char.inventory.isEmpty()) Int.MAX_VALUE
+        else char.inventory.count { it.quantity <= 0 || it.code.isEmpty() }
+    return minOf(freeUnits, freeSlots)
+}
+
+/**
  * `toolkit_sync`: one bank visit that banks the character's tools assigned to someone else (or
  * spare copies) and withdraws its assigned tools that are in the bank. Re-derives the actions
  * from the character's live state against the current plan, so a stale task is harmless.
@@ -44,8 +58,14 @@ class ToolKitSyncExecutor(
         val skills = holder.tools.keys.associateWith { code -> itemOf(code)?.let(ToolEffects::skillOf) }
         val actions = ToolAllocator.actionsFor(holder, assigned, p.skills) { skills[it] }
         val bank = helper.getBankSnapshot()
-        val withdraw = actions.withdraw.filter { (bank[it] ?: 0) > 0 }
-        if (actions.deposit.isEmpty() && withdraw.isEmpty()) return StepOutcome.Complete("Tool kit already in place")
+        val available = actions.withdraw.filter { (bank[it] ?: 0) > 0 }
+        val room = toolRoom(char, depositedUnits = actions.deposit.values.sum())
+        val withdraw = available.take(room.coerceAtLeast(0))
+        if (actions.deposit.isEmpty() && withdraw.isEmpty()) {
+            return StepOutcome.Complete(
+                if (available.isEmpty()) "Tool kit already in place" else "No inventory room for ${available.joinToString()}"
+            )
+        }
 
         ctx.status("Syncing tool kit at the bank...")
         char = helper.navigateToBank(name, char)

@@ -6,6 +6,7 @@ import com.artifactsmmo.core.task.CraftingExecutor
 import com.artifactsmmo.core.task.DropStrategy
 import com.artifactsmmo.core.task.EventExecutor
 import com.artifactsmmo.core.task.FightingExecutor
+import com.artifactsmmo.core.task.GearOptimizer
 import com.artifactsmmo.core.task.GatheringExecutor
 import com.artifactsmmo.core.task.StatGearOptimizer
 import com.artifactsmmo.core.task.StepResult
@@ -38,9 +39,18 @@ class LegacyExecutors(
     private val offerings: TaskExecutor? = null,
     /** Tool kit sync (see [ToolKitSyncExecutor]); null = unsupported. */
     private val toolKitSync: TaskExecutor? = null,
+    /** Grand Exchange tasks (see [GeExecutor]); null = unsupported. */
+    private val grandExchange: TaskExecutor? = null,
 ) : ExecutorRegistry {
 
     private val executor = Adapter()
+
+    private val runtimeLoadout = RuntimeFightLoadout(helper.bankState) { name, monster ->
+        fighting.optimizeGearForMonster(name, helper.refreshCharacter(name), monster)
+    }
+
+    /** Task id -> why its runtime-optimized fight can't be won (the next step fails with it). */
+    private val unwinnable = java.util.concurrent.ConcurrentHashMap<Long, String>()
 
     /** Make the character's running fight/task-master task re-optimize before its next fight. */
     fun forgetLoadout(character: String) = taskMaster.forgetLoadout(character)
@@ -49,6 +59,7 @@ class LegacyExecutors(
         is TaskSpec.BossFight -> bossFights
         is TaskSpec.DailyOffering -> offerings
         is TaskSpec.ToolKitSync -> toolKitSync
+        is TaskSpec.GeSell, is TaskSpec.GeBuy, is TaskSpec.GeBuyOrder, is TaskSpec.GeCancel, is TaskSpec.GeClaim -> grandExchange
         else -> executor
     }
 
@@ -64,20 +75,36 @@ class LegacyExecutors(
             depositForTaskStart(ctx)
             ensureGatheringTool(ctx)
             ensureStatGear(ctx)
+            val fight = SpecMapper.toLegacy(ctx.spec) as? TaskType.Fight
+            // No loadout in the spec: optimize on every claim (gear may have changed meanwhile).
+            if (fight != null && !fight.loadoutOptimized && fight.equipActions.isEmpty()) {
+                optimizeFightAtStart(ctx, fight)
+                ctx.state.prepared = true
+                return
+            }
             if (ctx.state.prepared) return
             when (val task = legacy(ctx)) {
                 is TaskType.Fight -> {
                     // Equip plan chosen in the UI; best-effort like the old runner.
-                    runCatching {
+                    val applied = runCatching {
+                        var char = helper.refreshCharacter(ctx.character)
                         if (task.equipActions.isNotEmpty()) {
                             ctx.status("Equipping gear...")
-                            helper.retrieveAndEquipItems(ctx.character, task.equipActions)
+                            char = helper.retrieveAndEquipItems(ctx.character, task.equipActions)
                         }
                         if (task.utilityActions.isNotEmpty()) {
                             ctx.status("Equipping utilities...")
                             helper.retrieveAndEquipUtilities(ctx.character, task.utilityActions)
                         }
+                        planApplied(char, task.equipActions)
                     }.onFailure { rethrowCancellation(it); ctx.status("Gear retrieval error: ${it.message}") }
+                        .getOrDefault(false)
+                    // Part of the plan was unavailable (e.g. another character took a scarce
+                    // ring first): re-optimize with what is actually left.
+                    if (!applied) {
+                        ctx.status("Planned gear not fully available — re-optimizing...")
+                        optimizeFightAtStart(ctx, task)
+                    }
                 }
                 is TaskType.EventFight -> runCatching {
                     if (task.equipActions.isNotEmpty()) {
@@ -94,6 +121,29 @@ class LegacyExecutors(
                 else -> Unit
             }
             ctx.state.prepared = true
+        }
+
+        /** Every planned item is equipped somewhere (ring/artifact slots may be realigned). */
+        private fun planApplied(char: com.artifactsmmo.client.models.Character, plan: List<ActionHelper.EquipAction>): Boolean {
+            val equipped = GearOptimizer.GEAR_SLOTS.map { helper.getEquippedInSlot(char, it.slot) }
+                .groupingBy { it }.eachCount()
+            return plan.groupingBy { it.itemCode }.eachCount().all { (code, n) -> (equipped[code] ?: 0) >= n }
+        }
+
+        /** Optimize the full loadout now (see [RuntimeFightLoadout]) and apply it. Best-effort. */
+        private suspend fun optimizeFightAtStart(ctx: ExecContext, task: TaskType.Fight) {
+            unwinnable.remove(ctx.taskId)
+            runCatching {
+                ctx.status("Optimizing loadout for ${task.monsterName}...")
+                val result = runtimeLoadout.plan(ctx.character, ctx.taskId, task.monsterCode)
+                val winRate = result.optimizedScore.winRate
+                if (result.targetLoadout.isNotEmpty() && winRate < RuntimeFightLoadout.MIN_WIN_RATE) {
+                    unwinnable[ctx.taskId] = "Best loadout only wins ${(winRate * 100).toInt()}% vs ${task.monsterName}"
+                    return@runCatching
+                }
+                fighting.applyLoadout(ctx.character, task.monsterCode, result, ctx.status)
+                ctx.status("Loadout ready for ${task.monsterName} (${(winRate * 100).toInt()}% win rate)")
+            }.onFailure { rethrowCancellation(it); ctx.status("Loadout optimization error: ${it.message}") }
         }
 
         /** Clear the inventory before starting — see [TaskStartDeposit]. Best-effort. */
@@ -159,6 +209,7 @@ class LegacyExecutors(
         }
 
         override suspend fun step(ctx: ExecContext): StepOutcome {
+            unwinnable[ctx.taskId]?.let { return StepOutcome.Fail(it) }
             val task = legacy(ctx)
             val prev = ctx.previousChar
             val result = when (task) {
@@ -184,12 +235,16 @@ class LegacyExecutors(
         }
 
         override suspend fun cleanup(ctx: ExecContext) {
+            unwinnable.remove(ctx.taskId)
             runCatching { LegacyCleanup(helper, ctx.character).run(legacy(ctx)) { ctx.status("Cleanup: $it") } }
                 .onFailure { rethrowCancellation(it); ctx.status("Cleanup error: ${it.message}") }
+            runtimeLoadout.forget(ctx.character, ctx.taskId)
         }
 
         private fun legacy(ctx: ExecContext): TaskType =
-            SpecMapper.toLegacy(ctx.spec, craftedSoFar = ctx.state.crafted, recycledSoFar = ctx.state.recycled)
+            SpecMapper.toLegacy(ctx.spec, craftedSoFar = ctx.state.crafted, recycledSoFar = ctx.state.recycled).let {
+                if (it is TaskType.Fight) runtimeLoadout.applyTo(ctx.character, ctx.taskId, it) else it
+            }
 
         private suspend fun map(ctx: ExecContext, task: TaskType, r: StepResult): StepOutcome {
             val s = ctx.state

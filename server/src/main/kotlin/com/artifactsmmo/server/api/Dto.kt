@@ -82,7 +82,12 @@ data class CharacterDto(
 )
 
 @Serializable data class RateWindowDto(val limit: Int, val windowMillis: Long, val used: Int)
-@Serializable data class RatesDto(val buckets: Map<String, List<RateWindowDto>>)
+@Serializable data class RatesDto(
+    val buckets: Map<String, List<RateWindowDto>>,
+    /** Busiest API calls in the last hour ("<bucket|cached> <METHOD> <path>"), for diagnosing rate use. */
+    val topPaths: List<PathCountDto> = emptyList(),
+)
+@Serializable data class PathCountDto(val key: String, val count: Int)
 
 @Serializable data class BankItemDto(val code: String, val quantity: Int)
 @Serializable data class BankGoldDto(val gold: Int)

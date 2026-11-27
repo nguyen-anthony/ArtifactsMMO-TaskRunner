@@ -150,4 +150,56 @@ class ApiTransportTest {
         assertEquals(RateCategory.SIMULATION, RateCategory.of("POST", "/simulation/fight"))
         assertEquals(RateCategory.ACCOUNT, RateCategory.of("GET", "/my/rates"))
     }
+
+    private fun charJson(name: String, gold: Int) =
+        """{"name":"$name","hp":100,"gold":$gold,"inventory":[],"cooldown_expiration":"2020-01-01T00:00:00Z"}"""
+
+    @Test
+    fun `character GET is served from the last action response`() = runTest {
+        val (t, seen) = transport { path, _ ->
+            if (path.startsWith("/my/a/action")) HttpStatusCode.OK to """{"data":{"cooldown":{},"character":${charJson("a", 7)}}}"""
+            else HttpStatusCode.OK to """{"data":${charJson("a", 1)}}"""
+        }
+        t.execute(HttpMethod.Post, "/my/a/action/rest") {}
+        val body = t.execute(HttpMethod.Get, "/characters/a") {}
+        assertTrue(body.contains("\"gold\":7"))
+        assertEquals(listOf("/my/a/action/rest"), seen)
+        assertTrue(t.stats.top().any { it.first.startsWith("cached GET /characters") })
+    }
+
+    @Test
+    fun `failed action invalidates the cached character`() = runTest {
+        val (t, seen) = transport { path, n ->
+            when {
+                path == "/characters/a" -> HttpStatusCode.OK to """{"data":${charJson("a", n)}}"""
+                else -> HttpStatusCode.UnprocessableEntity to err(478)
+            }
+        }
+        t.execute(HttpMethod.Get, "/characters/a") {}
+        t.execute(HttpMethod.Get, "/characters/a") {}
+        assertEquals(1, seen.size) // second GET cached
+        assertFailsWith<ArtifactsApiException> { t.execute(HttpMethod.Post, "/my/a/action/crafting") {} }
+        t.execute(HttpMethod.Get, "/characters/a") {}
+        assertEquals(3, seen.size)
+    }
+
+    @Test
+    fun `cached character expires after the ttl`() = runTest {
+        val (t, seen) = transport { _, n -> HttpStatusCode.OK to """{"data":${charJson("a", n)}}""" }
+        t.execute(HttpMethod.Get, "/characters/a") {}
+        testScheduler.advanceTimeBy(61_000)
+        t.execute(HttpMethod.Get, "/characters/a") {}
+        assertEquals(2, seen.size)
+    }
+
+    @Test
+    fun `older in-flight GET cannot overwrite a newer action result`() {
+        var now = 1_000L
+        val cache = CharacterCache(clock = { now })
+        val json = kotlinx.serialization.json.Json
+        cache.observe(json.parseToJsonElement("""{"character":${charJson("a", 9)}}"""), stamp = 2_000)
+        now = 3_000
+        cache.observe(json.parseToJsonElement(charJson("a", 1)), stamp = 1_500) // GET sent before the action finished
+        assertTrue(cache.get("a").toString().contains("\"gold\":9"))
+    }
 }

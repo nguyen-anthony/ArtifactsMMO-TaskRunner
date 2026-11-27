@@ -72,6 +72,8 @@ object SpecMapper {
         is TaskSpec.BossFight -> error("Boss fights need group context; use SpecMapper.bossFight")
         is TaskSpec.DailyOffering -> error("Daily offerings have a dedicated executor")
         is TaskSpec.ToolKitSync -> error("Tool kit sync has a dedicated executor")
+        is TaskSpec.GeSell, is TaskSpec.GeBuy, is TaskSpec.GeBuyOrder, is TaskSpec.GeCancel, is TaskSpec.GeClaim ->
+            error("Grand Exchange tasks have a dedicated executor")
     }
 
     /**

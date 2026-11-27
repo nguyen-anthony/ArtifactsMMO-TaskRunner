@@ -7,6 +7,7 @@ import type {
   StopCondition, TaskEvent, TaskRequirements, TaskSpec, EquipPlan, UtilityPlan, Craftable, CoopResult, NpcItem,
   OfferingOverview, OfferingPreview, KnownLoadout, ToolKitConfig, ToolKitState, GearFocusConfig, FoodConfig,
   BankThreshold, ThresholdSettings, ThresholdsState, CleanupConfig, CleanupState, GePrice, ActiveEvent,
+  GeOrdersPage, GeMarket, GeOrder, GeHistory, GePending, GeConfig, GeConfigState, TaskMasterConfig,
 } from './types'
 
 export class ApiError extends Error {
@@ -81,6 +82,8 @@ export const api = {
   saveGearFocus: (c: GearFocusConfig) => request<GearFocusConfig>('PUT', '/gear-focus', c),
   foodConfig: () => request<FoodConfig>('GET', '/food-config'),
   saveFoodConfig: (c: FoodConfig) => request<FoodConfig>('PUT', '/food-config', c),
+  taskMasterConfig: () => request<TaskMasterConfig>('GET', '/task-master-config'),
+  saveTaskMasterConfig: (c: TaskMasterConfig) => request<TaskMasterConfig>('PUT', '/task-master-config', c),
   refreshToolKit: () => request<ToolKitState>('POST', '/toolkit/refresh'),
   thresholds: () => request<ThresholdsState>('GET', '/thresholds'),
   refreshThresholds: () => request<ThresholdsState>('POST', '/thresholds/refresh'),
@@ -89,11 +92,20 @@ export const api = {
     request<ThresholdsState>('PUT', `/thresholds/${encodeURIComponent(t.itemCode)}`, t),
   deleteThreshold: (itemCode: string) =>
     request<ThresholdsState>('DELETE', `/thresholds/${encodeURIComponent(itemCode)}`),
-  rates: () => request<{ buckets: Record<string, RateWindow[]> }>('GET', '/rates'),
+  rates: () => request<{ buckets: Record<string, RateWindow[]>; topPaths?: { key: string; count: number }[] }>('GET', '/rates'),
   cleanup: () => request<CleanupState>('GET', '/cleanup'),
   refreshCleanup: () => request<CleanupState>('POST', '/cleanup/refresh'),
   saveCleanup: (c: CleanupConfig) => request<CleanupState>('PUT', '/cleanup', c),
   gePrice: (code: string) => request<GePrice>('GET', `/cleanup/ge/${code}`),
+  geOrders: (type: 'sell' | 'buy', code = '', page = 1) =>
+    request<GeOrdersPage>('GET', `/ge/orders?type=${type}&page=${page}${code ? `&code=${encodeURIComponent(code)}` : ''}`),
+  geMarket: (code: string) => request<GeMarket>('GET', `/ge/market/${encodeURIComponent(code)}`),
+  geMyOrders: () => request<GeOrder[]>('GET', '/ge/my-orders'),
+  geHistory: () => request<GeHistory[]>('GET', '/ge/history'),
+  gePending: () => request<GePending[]>('GET', '/ge/pending'),
+  geConfig: () => request<GeConfigState>('GET', '/ge/config'),
+  saveGeConfig: (c: GeConfig) => request<GeConfigState>('PUT', '/ge/config', c),
+  runGeAuto: () => request<GeConfigState>('POST', '/ge/config/run'),
   logs: (character?: string) => request<LogLine[]>('GET', `/logs?limit=300${character ? `&character=${character}` : ''}`),
   resume: () => request<void>('POST', '/control/resume'),
 

@@ -6,6 +6,8 @@ import com.artifactsmmo.client.models.SimpleEffect
 import com.artifactsmmo.core.task.ToolHolder
 import com.artifactsmmo.core.task.ToolKitConfig
 import com.artifactsmmo.core.task.ToolKitPlan
+import com.artifactsmmo.domain.queue.NewTask
+import com.artifactsmmo.domain.queue.TaskSource
 import com.artifactsmmo.domain.task.TaskSpec
 import com.artifactsmmo.engine.config.ConfigStore
 import com.artifactsmmo.engine.config.TypedConfigs
@@ -13,6 +15,7 @@ import com.artifactsmmo.engine.scheduler.ToolKitProducer
 import com.artifactsmmo.engine.worker.FakeTaskQueue
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.buildJsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -63,5 +66,29 @@ class ToolKitProducerTest {
         configs.putToolKit(ToolKitConfig(enabled = false))
         producer.tick()
         assertNull(published)
+    }
+
+    @Test
+    fun skipsSyncWhileTheCharacterIsFighting() = runTest {
+        val queue = FakeTaskQueue { 0L }
+        val boss = queue.enqueue(
+            NewTask(type = "boss_fight", spec = buildJsonObject {}, source = TaskSource.MANUAL, priority = 40, assignedCharacter = "A")
+        )!!
+        queue.claim(boss.id, "A")
+        queue.markRunning(boss.id, "A")
+        val producer = ToolKitProducer(
+            queue, TypedConfigs(MemConfigs()),
+            holders = { listOf(ToolHolder("A", mapOf("cooking" to 10), mapOf("ash_rolling_pin" to 1))) },
+            tools = { listOf(tool("ash_rolling_pin", 1, -10), tool("iron_knife", 10, -20)) },
+            bank = { mapOf("iron_knife" to 1) },
+            onPlan = {},
+        )
+
+        producer.tick()
+        assertEquals(emptyList(), queue.list().filter { it.type == "toolkit_sync" })
+
+        queue.complete(boss.id)
+        producer.tick()
+        assertEquals("A", queue.list().single { it.type == "toolkit_sync" }.assignedCharacter)
     }
 }

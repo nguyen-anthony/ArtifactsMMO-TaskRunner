@@ -10,6 +10,7 @@ import com.artifactsmmo.server.api.apiRoutes
 import com.artifactsmmo.server.api.contentAndSimRoutes
 import com.artifactsmmo.server.api.craftableRoutes
 import com.artifactsmmo.server.api.eventRoutes
+import com.artifactsmmo.server.api.geRoutes
 import com.artifactsmmo.server.api.loadoutRoutes
 import com.artifactsmmo.server.api.toolKitRoutes
 import com.artifactsmmo.server.api.thresholdRoutes
@@ -95,6 +96,7 @@ fun Application.module(
                 contentAndSimRoutes(backend)
                 craftableRoutes(backend)
                 eventRoutes(backend)
+                geRoutes(backend)
                 loadoutRoutes(backend)
                 toolKitRoutes(backend)
                 thresholdRoutes(backend)
