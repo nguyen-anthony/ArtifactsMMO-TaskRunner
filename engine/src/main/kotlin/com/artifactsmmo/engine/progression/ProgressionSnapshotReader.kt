@@ -5,6 +5,9 @@ import com.artifactsmmo.client.models.*
 import com.artifactsmmo.client.utils.CharacterUtils
 import com.artifactsmmo.core.task.BankState
 import com.artifactsmmo.domain.progression.ProgressionCharacter
+import com.artifactsmmo.domain.progression.ProgressionEventWindow
+import com.artifactsmmo.domain.queue.QueuedTask
+import kotlinx.coroutines.CancellationException
 import com.artifactsmmo.engine.worker.CharacterSettingsStore
 import com.artifactsmmo.engine.worker.WorkerStatus
 
@@ -16,6 +19,7 @@ class ProgressionSnapshotReader(
     private val workerStatuses: () -> Map<String, WorkerStatus>,
     private val taskPriority: suspend (Long) -> Int? = { null },
     private val clock: () -> Long = System::currentTimeMillis,
+    private val readTasks: suspend () -> List<QueuedTask> = { emptyList() },
 ) {
     private data class Catalog(
         val identity: GameStatus, val fetchedAt: Long,
@@ -50,6 +54,33 @@ class ProgressionSnapshotReader(
         val active = completePages { client.events.getActiveEvents(page = it, size = PAGE_SIZE) }
         val pending = completePages { client.grandExchange.getPendingItems(page = it, size = PAGE_SIZE) }
             .flatMap { it.items }.groupBy { it.code }.mapValues { (_, values) -> values.sumOf { it.quantity } }
+        val warnings = mutableListOf<String>()
+        var queueComplete = true
+        val tasks = try { readTasks().also { if (it.size > MAX_QUEUE_ROWS) queueComplete = false }.take(MAX_QUEUE_ROWS) }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { queueComplete = false; warnings += "Queue read failed; duplicate-work checks are unavailable."; emptyList() }
+        val offerings = mutableMapOf<String, CharacterSeasonalOfferings>()
+        try {
+            val rotation = client.offerings.getDaily()
+            profiles.forEach { c ->
+                try {
+                    val state = client.offerings.getForCharacter(c.name)
+                    require(state.date == rotation.date && state.expiresAt == rotation.expiresAt) { "offering rotation changed" }
+                    require(state.offerings.map { it.id }.distinct().size == state.offerings.size &&
+                        state.offerings.associateBy { it.id } == rotation.offerings.associateBy { it.id }) { "offering definitions changed" }
+                    require(state.selectedOfferings.map { it.category }.distinct().size == state.selectedOfferings.size &&
+                        state.selectedOfferings.all { selected ->
+                            selected.status in setOf("accepted", "completed") &&
+                                rotation.offerings.any { it.id == selected.offeringId && it.category == selected.category }
+                        }) { "incomplete selected offering state" }
+                    val expiry = ProgressionPlanDetails.parseTime(state.expiresAt)
+                    require(expiry != null && expiry > clock()) { "offering rotation expired or invalid" }
+                    offerings[c.name] = state
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { warnings += "Daily offering status unavailable or stale for ${c.name}; no bracket proposed." }
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { warnings += "Daily offering rotation unavailable; no daily brackets proposed." }
         // Detect reset during capture. Never publish a mixed-season account/catalog view.
         require(client.content.getGameStatus() == status) { "season/version changed during capture; refresh again" }
         val statuses = workerStatuses()
@@ -68,9 +99,14 @@ class ProgressionSnapshotReader(
                 currentTaskPriority = worker?.taskId?.let { taskPriority(it) },
             )
         }
-        return ProgressionSnapshot(clock(), status, achievements, characters,
+        val capturedAt = clock()
+        val currentEvents = active.filter { ProgressionPlanDetails.parseTime(it.expiresAt)?.let { t -> t > capturedAt } != false }
+        return ProgressionSnapshot(capturedAt, status, achievements, characters,
             static.items, static.resources, static.monsters, static.events, static.npcItems,
-            bank, stock, bankState.reservations.available(emptySet(), stock), active.map { it.code }.toSet(), pending)
+            bank, stock, bankState.reservations.available(emptySet(), stock), currentEvents.map { it.code }.toSet(), pending,
+            queuedTasks = tasks, queueCoverageComplete = queueComplete, offerings = offerings,
+            activeEvents = currentEvents.map { ProgressionEventWindow(it.code, it.name, it.content.code, it.content.type,
+                ProgressionPlanDetails.parseTime(it.expiresAt)) }, captureWarnings = warnings)
     }
 
     private fun equipped(c: Character): Map<String, Int> {
@@ -84,6 +120,7 @@ class ProgressionSnapshotReader(
 
     companion object {
         private const val PAGE_SIZE = 25
+        internal const val MAX_QUEUE_ROWS = 200
         private val SKILLS = listOf("combat", "mining", "woodcutting", "fishing", "alchemy", "cooking",
             "weaponcrafting", "gearcrafting", "jewelrycrafting")
 
@@ -115,9 +152,9 @@ class ProgressionSnapshotReader(
             }
             progress.forEach { account ->
                 val definition = requireNotNull(byCode[account.code]) { "unknown account achievement" }
-                require(account.points == definition.points &&
-                    account.objectives?.map { Triple(it.type, it.target, it.total) } ==
-                    definition.objectives?.map { Triple(it.type, it.target, it.total) }) {
+                require(account.points == definition.points && account.objectives?.size == definition.objectives?.size &&
+                    account.objectives?.map { Triple(it.type, it.target, it.total) }?.toSet() ==
+                    definition.objectives?.map { Triple(it.type, it.target, it.total) }?.toSet()) {
                     "achievement definitions changed during capture"
                 }
             }

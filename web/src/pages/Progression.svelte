@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api } from '../lib/api'
   import { ago } from '../lib/format'
+  import ProgressionMaterials from '../components/ProgressionMaterials.svelte'
   import type { ProgressionConfig, ProgressionState, ProgressionGoalStatus } from '../lib/types'
 
   let campaign = $state<ProgressionState | null>(null)
@@ -13,9 +14,11 @@
   let statusFilter = $state<ProgressionGoalStatus | ''>('')
   let showCompleted = $state(false)
   const skills = ['combat', 'mining', 'woodcutting', 'fishing', 'alchemy', 'cooking', 'weaponcrafting', 'gearcrafting', 'jewelrycrafting']
-  const statuses: ProgressionGoalStatus[] = ['PROPOSED', 'BLOCKED', 'WAITING_EVENT', 'NEEDS_REVIEW', 'UNKNOWN', 'COMPLETE']
+  const statuses: ProgressionGoalStatus[] = ['PROPOSED', 'BLOCKED', 'WAITING_WORK', 'WAITING_EVENT', 'NEEDS_REVIEW', 'UNKNOWN', 'COMPLETE']
   const label = (s: string) => s.toLowerCase().replaceAll('_', ' ')
   const plan = $derived(campaign?.plan)
+  const goalNames = $derived(Object.fromEntries((plan?.goals ?? []).map((g) => [g.id, `${g.achievementName}: ${g.type} ${g.target ?? 'account'}`])))
+  const date = (t: number) => new Date(t).toLocaleString()
   const goals = $derived((plan?.goals ?? []).filter((g) =>
     (showCompleted || g.status !== 'COMPLETE') && (!statusFilter || g.status === statusFilter) &&
     `${g.achievementName} ${g.achievementCode} ${g.type} ${g.target ?? ''} ${g.detail}`.toLowerCase().includes(search.toLowerCase())))
@@ -124,12 +127,53 @@
       <thead><tr><th>Character</th>{#each skills as skill}<th>{skill}</th>{/each}<th>Existing work</th></tr></thead>
       <tbody>{#each plan.characters as c}
         <tr><td>{c.name}{!c.enabled ? ' (worker disabled)' : ''}</td>
-          {#each skills as skill}<td>{c.levels[skill] ?? '—'}</td>{/each}
+          {#each skills as skill}<td title={`Current XP: ${c.xp[skill] ?? 'unknown'}`}>{c.levels[skill] ?? '—'}</td>{/each}
           <td>{c.currentTaskType ?? 'Idle'}{c.currentTaskId ? ` #${c.currentTaskId}` : ''}{c.currentTaskPriority != null ? ` · priority ${c.currentTaskPriority}` : ''}</td>
         </tr>
       {/each}</tbody>
     </table></div>
   </section>
+
+  <section class="card">
+    <h3>Existing queued work—left unchanged</h3>
+    <p class="muted">Pending, running and suspended tasks are related work, not guaranteed future stock or achievement credit. Matching goals wait for this work instead of recommending a duplicate. Future-scheduled work can also cause a wait.</p>
+    {#if !plan.queueCoverageComplete}<p class="bad">Queue coverage is incomplete. Unmatched recommendations require review until the queue can be reconciled.</p>{/if}
+    {#if plan.existingWork.length}
+      <div class="scroll"><table>
+        <thead><tr><th>Task</th><th>Owner / state</th><th>Character</th><th>Content</th><th>Timing</th></tr></thead>
+        <tbody>{#each plan.existingWork as task (task.taskId)}
+          <tr><td>#{task.taskId} · {task.type}{!task.understood ? ' (unreadable spec)' : ''}</td>
+            <td>{task.source} · {task.status} · priority {task.priority}</td><td>{task.character ?? 'Unassigned / group'}</td><td>{task.code ?? '—'}</td>
+            <td>{task.notBeforeMillis ? `Not before ${date(task.notBeforeMillis)}` : 'Available now'}{task.expiresAtMillis ? ` · expires ${date(task.expiresAtMillis)}` : ''}</td>
+          </tr>
+        {/each}</tbody>
+      </table></div>
+    {:else}<p class="muted">No live queue rows captured.</p>{/if}
+  </section>
+
+  <section class="card">
+    <h3>Daily offering candidates—review only</h3>
+    <p class="muted">Accepted brackets are preserved. Otherwise, candidates prefer available inputs and the character's current XP bracket. This is not a proof of route, combat or deadline feasibility. Each candidate's stock is independent—not allocated across characters.</p>
+    {#if !plan.offerings.length}<p class="muted">No uncompleted daily categories were captured. Check scope notes for unavailable or stale offering reads.</p>{/if}
+    {#each plan.offerings as offering}
+      <article class="proposal">
+        <strong>{offering.character} · {offering.category} · {offering.accepted ? 'accepted bracket' : 'candidate bracket'}</strong>
+        <p>{offering.offeringId} · {label(offering.status)} · expires {date(offering.expiresAtMillis)}</p>
+        <p>{offering.detail}</p>
+        <p class="muted">Favor: {offering.favorType} {offering.favorCode}{offering.existingTaskIds.length ? ` · existing tasks ${offering.existingTaskIds.map((id) => `#${id}`).join(', ')}` : ''}</p>
+        <ProgressionMaterials materials={[offering.material]} />
+        {#if offering.goalIds.length}<details><summary>Related achievement objectives</summary><ul>{#each offering.goalIds as id}<li>{goalNames[id] ?? id}</li>{/each}</ul></details>{/if}
+      </article>
+    {/each}
+  </section>
+
+  {#if plan.activeEvents.length}
+    <section class="card">
+      <h3>Active event windows</h3>
+      <ul>{#each plan.activeEvents as event}<li>{event.name} ({event.code}) · {event.contentType} {event.contentCode} · expires {event.expiresAtMillis ? date(event.expiresAtMillis) : 'unknown'}</li>{/each}</ul>
+      <p class="muted">These are captured windows, not live countdowns. Existing event/raid settings are not changed.</p>
+    </section>
+  {/if}
 
   <section class="card">
     <h3>Proposed next work—not queued</h3>
@@ -140,9 +184,12 @@
         <div class="row"><strong>{r.character ?? 'Unassigned / review'}</strong><span class="muted">{label(r.status)} · priority {r.priority}</span></div>
         <p><strong>{label(r.action)}: {r.code}</strong>{r.quantity != null ? ` · target batch ${r.quantity} ${r.quantityTarget ?? 'output units'}` : ''}{r.targetLevel ? ` · toward level ${r.targetLevel}` : ''}</p>
         <p>{r.reason}</p>
+        {#if r.blockers.length}<p class="muted">Blockers: {r.blockers.map(label).join(', ')}</p>{/if}
+        {#if r.existingTaskIds.length}<p>Waiting on existing tasks: {r.existingTaskIds.map((id) => `#${id}`).join(', ')}</p>{/if}
+        {#if r.materials.length}<details><summary>Material bill for this batch</summary><ProgressionMaterials materials={r.materials} /></details>{/if}
         <details><summary>Prerequisites and linked goals ({r.goalIds.length})</summary>
           <ul>{#each r.prerequisites as prerequisite}<li>{prerequisite}</li>{/each}</ul>
-          <p class="muted">{r.goalIds.join(', ')}</p>
+          <ul>{#each r.goalIds as id}<li>{goalNames[id] ?? id}</li>{/each}</ul>
         </details>
       </article>
     {/each}
@@ -163,7 +210,17 @@
           <td>{g.type}<br />{g.target ?? 'Account'}</td>
           <td>{g.progress == null ? 'Unknown' : g.progress.toLocaleString()} / {g.total.toLocaleString()}</td>
           <td>{g.target ? g.owned.toLocaleString() : '—'}</td>
-          <td><strong>{label(g.status)}</strong><br />{g.detail}</td>
+          <td><strong>{label(g.status)}</strong><br />{g.detail}
+            {#if g.blockers.length}<p class="muted">{g.blockers.map(label).join(', ')}</p>{/if}
+            {#if g.existingTaskIds.length}<p>Related tasks: {g.existingTaskIds.map((id) => `#${id}`).join(', ')}</p>{/if}
+            {#if g.materials.length || g.dependencies.length}
+              <details><summary>Dependencies and bounded material bill</summary>
+                {#if g.materials.length}<p class="muted">Bill recipient: {g.materialCharacter ?? 'no qualified crafter selected'}. Only this character's inventory is included.</p><ProgressionMaterials materials={g.materials} />{/if}
+                <ol>{#each g.dependencies as dependency}<li><strong>{label(dependency.action)}: {dependency.code}</strong>{dependency.quantity != null ? ` · ${dependency.quantity} target units` : ''}{dependency.targetLevel != null ? ` · ${dependency.skill ?? 'skill'} level ${dependency.targetLevel}` : ''}<br />{dependency.detail}</li>{/each}</ol>
+                <p class="muted">Stable seasonal objective ID: {g.id}. Bills are independent next batches, not the full campaign budget.</p>
+              </details>
+            {/if}
+          </td>
         </tr>
       {/each}</tbody>
     </table></div>

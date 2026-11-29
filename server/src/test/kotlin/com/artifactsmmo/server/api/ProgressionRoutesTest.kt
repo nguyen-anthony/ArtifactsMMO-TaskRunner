@@ -60,6 +60,9 @@ class ProgressionRoutesTest {
         }
         assertEquals(HttpStatusCode.OK, saved.status, saved.bodyAsText())
         assertTrue(saved.bodyAsText().contains("\"mode\":\"dry_run\""))
+        assertTrue(saved.bodyAsText().contains("\"queueCoverageComplete\":true"))
+        assertTrue(saved.bodyAsText().contains("\"existingWork\":[]"))
+        assertTrue(saved.bodyAsText().contains("\"offerings\":[]"))
         assertEquals(1, captures)
         assertEquals(HttpStatusCode.OK, c.post("/api/progression/refresh").status)
         assertEquals(1, captures)

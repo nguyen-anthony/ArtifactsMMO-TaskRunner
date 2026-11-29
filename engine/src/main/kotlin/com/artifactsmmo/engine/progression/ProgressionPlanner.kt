@@ -2,6 +2,7 @@ package com.artifactsmmo.engine.progression
 
 import com.artifactsmmo.client.models.*
 import com.artifactsmmo.domain.progression.*
+import com.artifactsmmo.domain.queue.QueuedTask
 import kotlin.math.ceil
 import kotlin.math.sqrt
 
@@ -21,6 +22,11 @@ data class ProgressionSnapshot(
     val availableBank: Map<String, Int>,
     val activeEventCodes: Set<String> = emptySet(),
     val pendingItems: Map<String, Int> = emptyMap(),
+    val queuedTasks: List<QueuedTask> = emptyList(),
+    val queueCoverageComplete: Boolean = true,
+    val offerings: Map<String, CharacterSeasonalOfferings> = emptyMap(),
+    val activeEvents: List<ProgressionEventWindow> = emptyList(),
+    val captureWarnings: List<String> = emptyList(),
 )
 
 /** Conservative first milestone: bounded next-work proposals, not an executable season plan. */
@@ -38,6 +44,7 @@ class ProgressionPlanner {
         }
         require(config.excludedCharacters.all { it in roster }) { "an excluded character is not in the current roster" }
         val items = s.items.associateBy { it.code }
+        val work = ProgressionWorkContext(s)
         val workers = s.characters.filter { it.enabled && it.name !in config.excludedCharacters }
         val warnings = mutableListOf(
             "Dry run only: no tasks, purchases, transfers, reservations, or game actions are created.",
@@ -45,6 +52,9 @@ class ProgressionPlanner {
             "Stock excludes pending rewards and other characters' equipment. Proposals are bounded next steps, not a complete material bill.",
             "Account reads are sequential, not atomic; running workers may change stock/progress during capture. Revalidate before any future execution.",
         )
+        warnings += s.captureWarnings
+        if (!s.queueCoverageComplete || !work.understood) warnings +=
+            "Queue coverage is incomplete or contains unreadable task specifications. Unmatched work is review-only; existing output is never counted as stock."
         if (config.equipmentCrafter == null) warnings += "Select an equipment crafter to plan equipment crafting and training."
         if (workers.isEmpty()) warnings += "No enabled, non-excluded characters are available."
         if (s.pendingItems.isNotEmpty()) warnings += "Pending items must be claimed before use; they are not counted as available stock."
@@ -101,6 +111,7 @@ class ProgressionPlanner {
             }
             if (resource != null && canGather) return ProgressionRecommendation(learner.name, "train_gather", resource.code, skill,
                 quantity = 100, targetLevel = next, goalIds = ids, priority = 45,
+                quantityTarget = "gathering actions",
                 reason = "Raise $skill from $current toward $next to unlock required content (needed up to $required).",
                 prerequisites = listOf("Validate route, tool availability, and XP window."))
             return null
@@ -155,17 +166,33 @@ class ProgressionPlanner {
                     prerequisites = listOf("An approved price cap, shared gold/currency budget and accessible seller are required.")) else null
         }
 
-        val goals = s.achievements.flatMap { achievement -> achievement.objectives.orEmpty().mapIndexed { index, o ->
-            val id = "${achievement.code}:$index"
+        val goals = s.achievements.flatMap { achievement -> achievement.objectives.orEmpty().map { o ->
+            val id = goalId(s.status.season.number, achievement.code, o)
             require(o.total > 0 && o.progress?.let { it >= 0 } != false) { "invalid objective $id" }
             val progress = if (achievement.isCompleted) o.total else o.progress
             val remaining = progress?.let { (o.total - it).coerceAtLeast(0) }
+            val goalWork = when (o.type) {
+                "crafting", "gathering", "combat_kill" -> {
+                    val source = when (o.type) {
+                        "gathering" -> s.resources.filter { r -> r.drops.any { it.code == o.target } }.map { it.code }
+                        else -> listOfNotNull(o.target)
+                    }
+                    source.flatMap { code -> work.matching(ProgressionRecommendation(action = when (o.type) {
+                        "crafting" -> "craft"; "gathering" -> "gather"; else -> "fight"
+                    }, code = code, reason = "Existing achievement work", requiresActionCredit = true)) }.distinct()
+                }
+                else -> emptyList()
+            }
             val before = proposals.size
             var detail = ""
             var state = GoalStatus.BLOCKED
             when {
                 remaining == 0 -> { state = GoalStatus.COMPLETE; detail = "Official objective satisfied; no work proposed." }
                 remaining == null -> { state = GoalStatus.UNKNOWN; detail = "Official progress missing; refresh before planning work." }
+                goalWork.isNotEmpty() -> {
+                    state = GoalStatus.WAITING_WORK
+                    detail = "Related work ${goalWork.joinToString { "#$it" }} already exists. Wait and recheck official progress; no output or credit is promised."
+                }
                 else -> {
                     val target = o.target
                     val ids = listOf(id)
@@ -179,6 +206,7 @@ class ProgressionPlanner {
                                 quantity = remaining.coerceAtMost(1_000), goalIds = ids, status = sourceState(resource.code),
                                 reason = "Gather $remaining more $target for lifetime achievement progress; owning or buying it does not count.",
                                 quantityTarget = target,
+                                requiresActionCredit = true,
                                 prerequisites = eventPrerequisites(resource.code) + "Validate route, capacity and tool availability."))
                             else s.resources.firstOrNull { r -> r.drops.any { it.code == target } }?.let { train(it.skill, it.level, ids)?.let(::add) }
                         }
@@ -197,6 +225,7 @@ class ProgressionPlanner {
                                     else add(ProgressionRecommendation(action = "craft", code = item.code, skill = c.skill,
                                         quantity = batches * (c.quantity ?: 1).coerceAtLeast(1), goalIds = ids, priority = 40,
                                         reason = "Craft $remaining more ${item.code}; already-owned output does not satisfy the crafting objective.",
+                                        requiresActionCredit = true,
                                         prerequisites = listOf("Validate workshop, input reservations, and inventory capacity.")))
                                 }
                             }
@@ -211,6 +240,7 @@ class ProgressionPlanner {
                                 status = if (sourceState(m.code) == GoalStatus.WAITING_EVENT) GoalStatus.WAITING_EVENT else GoalStatus.NEEDS_REVIEW,
                                 reason = "Advance ${o.type} for ${target ?: "account"}; expected drops are not stop conditions.",
                                 quantityTarget = if (o.type == "combat_kill") "kills" else target,
+                                requiresActionCredit = true,
                                 prerequisites = eventPrerequisites(m.code) + "Validate combat safety, party/raid rules, route, food and potions."))
                         }
                         "favor", "task", "recycling", "combat_level" -> add(ProgressionRecommendation(
@@ -245,12 +275,14 @@ class ProgressionPlanner {
                 }
             }
             ProgressionGoal(id, achievement.code, achievement.name, achievement.points!!, o.type, o.target,
-                o.total, progress, remaining, o.target?.let(::owned) ?: 0, state, detail)
+                o.total, progress, remaining, o.target?.let(::owned) ?: 0, state, detail,
+                existingTaskIds = if (state == GoalStatus.WAITING_WORK) goalWork else emptyList())
         } }
+        require(goals.map { it.id }.distinct().size == goals.size) { "duplicate objective identities" }
 
         // Coalesce overlapping objectives (100/1000 tasks, repeated boss kills, shared leaves).
         // This is a next-batch preview, not an aggregate full-campaign reservation ledger.
-        val merged = proposals.groupBy { listOf(it.action, it.code, it.character, it.quantityTarget) }.values.map { group ->
+        val merged = proposals.groupBy { listOf(it.action, it.code, it.character, it.quantityTarget, it.requiresActionCredit) }.values.map { group ->
             val first = group.maxBy { it.priority }
             first.copy(goalIds = group.flatMap { it.goalIds }.distinct(), quantity = group.mapNotNull { it.quantity }.maxOrNull(),
                 targetLevel = group.mapNotNull { it.targetLevel }.maxOrNull(), prerequisites = group.flatMap { it.prerequisites }.distinct())
@@ -258,6 +290,13 @@ class ProgressionPlanner {
         val used = mutableSetOf<String>()
         val bankLeft = s.availableBank.toMutableMap()
         val assigned = merged.map { r ->
+            val existing = work.matching(r)
+            if (existing.isNotEmpty()) return@map r.copy(character = null, status = GoalStatus.WAITING_WORK,
+                existingTaskIds = existing, blockers = listOf(ProgressionBlocker.EXISTING_WORK),
+                prerequisites = r.prerequisites + "Related work already exists: ${existing.joinToString { "#$it" }}. Wait and re-evaluate actual progress; completion/output is not guaranteed.")
+            if (!s.queueCoverageComplete || !work.understood) return@map r.copy(character = null, status = GoalStatus.NEEDS_REVIEW,
+                blockers = listOf(ProgressionBlocker.UNKNOWN_DATA),
+                prerequisites = r.prerequisites + "Reconcile complete queue coverage before proposing additional work.")
             if (r.status == GoalStatus.WAITING_EVENT || r.status == GoalStatus.NEEDS_REVIEW) return@map r
             val type = when (r.action) { "train_craft" -> "craft"; "train_gather" -> "gather"; else -> r.action }
             val skill = r.skill
@@ -298,16 +337,23 @@ class ProgressionPlanner {
                     if (next.status == GoalStatus.BLOCKED) " ${next.prerequisites.lastOrNull().orEmpty()}" else "")
             }
         }
-        return ProgressionPlan(s.capturedAtMillis, s.status.season.number, s.status.season.name, s.status.version,
+        val plan = ProgressionPlan(s.capturedAtMillis, s.status.season.number, s.status.season.name, s.status.version,
             points, s.achievements.sumOf { it.points!! }, completed.size, s.achievements.size,
             completed.size == s.achievements.size, s.characters, reconciledGoals, if (completed.size == s.achievements.size) emptyList() else assigned,
             s.bank.slots, s.bankItems.count { it.value > 0 }, s.bank.gold, s.bank.nextExpansionCost,
-            warnings + if (s.bank.slots - s.bankItems.count { it.value > 0 } < 10) listOf("Bank headroom is below ten item codes. Review expansion/cleanup; no gold is spent by this planner.") else emptyList())
+            warnings + if (s.bank.slots - s.bankItems.count { it.value > 0 } < 10) listOf("Bank headroom is below ten item codes. Review expansion/cleanup; no gold is spent by this planner.") else emptyList(),
+            existingWork = work.summaries, queueCoverageComplete = s.queueCoverageComplete && work.understood,
+            activeEvents = s.activeEvents)
+        return ProgressionPlanDetails(s, config, work).enrich(plan)
     }
 
     private fun monstersByCode(s: ProgressionSnapshot) = s.monsters.associateBy { it.code }
 
     companion object {
+        /** Definition identity survives ordering/progress changes but never crosses seasons. */
+        internal fun goalId(season: Int, achievement: String, objective: AchievementObjective): String =
+            listOf("season:$season", achievement, objective.type, objective.target ?: "", objective.total.toString())
+                .joinToString("/") { "${it.length}:$it" }
         private val EQUIPMENT_SKILLS = setOf("weaponcrafting", "gearcrafting", "jewelrycrafting")
         private val GATHERING_SKILLS = setOf("mining", "woodcutting", "fishing", "alchemy")
 

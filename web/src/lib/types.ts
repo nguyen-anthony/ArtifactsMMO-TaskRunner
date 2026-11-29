@@ -139,7 +139,27 @@ export interface ProgressionConfig {
   excludedCharacters: string[]
   levelSpread: number
 }
-export type ProgressionGoalStatus = 'COMPLETE' | 'PROPOSED' | 'BLOCKED' | 'WAITING_EVENT' | 'NEEDS_REVIEW' | 'UNKNOWN'
+export type ProgressionGoalStatus = 'COMPLETE' | 'PROPOSED' | 'BLOCKED' | 'WAITING_EVENT' | 'WAITING_WORK' | 'NEEDS_REVIEW' | 'UNKNOWN'
+export type ProgressionBlocker = 'ROLE' | 'SKILL' | 'MATERIALS' | 'EXISTING_WORK' | 'CHARACTER_ALLOCATION' | 'EVENT' | 'SAFETY_REVIEW' | 'UNKNOWN_DATA'
+export interface ProgressionMaterial {
+  code: string; required: number; bankAvailable: number; inventoryAvailable: number; bankReserved: number; shortage: number
+  pending: number; producingTaskIds: number[]; consumingTaskIds: number[]
+}
+export interface ProgressionDependency {
+  action: string; code: string; quantity?: number | null; skill?: string | null; targetLevel?: number | null; detail: string
+}
+export interface ProgressionExistingWork {
+  taskId: number; type: string; source: string; status: string; priority: number; character?: string | null; code?: string | null
+  notBeforeMillis?: number | null; expiresAtMillis?: number | null; understood: boolean
+}
+export interface ProgressionOfferingPreview {
+  character: string; date: string; expiresAtMillis: number; category: string; offeringId: string; accepted: boolean
+  status: ProgressionGoalStatus; material: ProgressionMaterial; favorType: string; favorCode: string; goalIds: string[]
+  existingTaskIds: number[]; detail: string
+}
+export interface ProgressionEventWindow {
+  code: string; name: string; contentCode: string; contentType: string; expiresAtMillis?: number | null
+}
 export interface ProgressionCharacter {
   name: string; levels: Record<string, number>; xp: Record<string, number>
   inventory: Record<string, number>; equipped: Record<string, number>
@@ -150,18 +170,23 @@ export interface ProgressionGoal {
   id: string; achievementCode: string; achievementName: string; points: number
   type: string; target?: string | null; total: number; progress?: number | null; remaining?: number | null
   owned: number; status: ProgressionGoalStatus; detail: string
+  blockers: ProgressionBlocker[]; materials: ProgressionMaterial[]; dependencies: ProgressionDependency[]; existingTaskIds: number[]
+  materialCharacter?: string | null
 }
 export interface ProgressionRecommendation {
   character?: string | null; action: string; code: string; skill?: string | null
   quantity?: number | null; targetLevel?: number | null; goalIds: string[]; reason: string
   prerequisites: string[]; priority: number; status: ProgressionGoalStatus
   quantityTarget?: string | null
+  materials: ProgressionMaterial[]; existingTaskIds: number[]; blockers: ProgressionBlocker[]
+  requiresActionCredit: boolean
 }
 export interface ProgressionPlan {
   computedAtMillis: number; seasonNumber: number; seasonName: string; gameVersion: string
   points: number; totalPoints: number; completedAchievements: number; totalAchievements: number; finished: boolean
   characters: ProgressionCharacter[]; goals: ProgressionGoal[]; recommendations: ProgressionRecommendation[]
   bankSlots: number; bankUsedSlots: number; bankGold: number; nextExpansionCost: number; warnings: string[]; mode: 'dry_run'
+  existingWork: ProgressionExistingWork[]; queueCoverageComplete: boolean; offerings: ProgressionOfferingPreview[]; activeEvents: ProgressionEventWindow[]
 }
 export interface ProgressionState {
   config: ProgressionConfig; plan?: ProgressionPlan | null; lastAttemptAtMillis?: number | null

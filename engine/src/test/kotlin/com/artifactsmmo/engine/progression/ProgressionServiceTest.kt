@@ -79,6 +79,21 @@ class ProgressionServiceTest {
         assertEquals(ProgressionFixtures.config, configs.progression())
     }
 
+    @Test fun `event deadlines mark cached preview stale even inside ordinary ttl`() = runTest {
+        val configs = TypedConfigs(Memory()).also { it.putProgression(ProgressionFixtures.config) }
+        var now = 1_000L
+        var reads = 0
+        val service = ProgressionService(configs, {
+            reads++
+            ProgressionFixtures.snapshot().copy(capturedAtMillis = now,
+                activeEvents = listOf(com.artifactsmmo.domain.progression.ProgressionEventWindow("event", "Event", "ore_rocks", "resource", 2_000)))
+        }, { now })
+        assertFalse(service.state().stale)
+        now = 2_000
+        assertTrue(service.state().stale)
+        assertEquals(1, reads) // expiration never bypasses the one-minute upstream throttle
+    }
+
     @Test fun `account achievement coverage must match public season definitions`() {
         val first = ProgressionFixtures.achievement("first")
         val second = ProgressionFixtures.achievement("second")

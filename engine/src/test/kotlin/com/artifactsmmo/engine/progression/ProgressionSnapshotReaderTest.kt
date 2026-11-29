@@ -2,6 +2,8 @@ package com.artifactsmmo.engine.progression
 
 import com.artifactsmmo.client.ArtifactsMMOClient
 import com.artifactsmmo.client.models.Character
+import com.artifactsmmo.domain.queue.*
+import com.artifactsmmo.domain.task.TaskSpec
 import com.artifactsmmo.core.task.BankState
 import com.artifactsmmo.engine.worker.CharacterSettings
 import com.artifactsmmo.engine.worker.CharacterSettingsStore
@@ -9,6 +11,7 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.*
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlin.test.*
 import kotlin.time.Instant
@@ -16,10 +19,16 @@ import kotlin.time.Instant
 class ProgressionSnapshotReaderTest {
     @Test fun `capture is GET-only accepts empty bank and caches public catalogs`() = runTest {
         val paths = mutableListOf<String>()
+        var offeringsAvailable = true
+        var cancelDaily = false
         val engine = MockEngine { request ->
             assertEquals(HttpMethod.Get, request.method, "Snapshot must not perform game actions")
             val path = request.url.encodedPath
             paths += path
+            if (path == "/seasonal_offerings" && cancelDaily) throw CancellationException("cancel optional read")
+            if (path == "/seasonal_offerings" && !offeringsAvailable) return@MockEngine respond(
+                """{"error":{"code":575,"message":"No rotation"}}""", HttpStatusCode.BadRequest,
+                headersOf(HttpHeaders.ContentType, "application/json"))
             fun page(rows: String, total: Int = 1) = """{"data":$rows,"total":$total,"page":1,"pages":1,"size":25}"""
             val achievement = """[{"code":"ore","points":1,"objectives":[{"type":"gathering","target":"ore","total":100,"progress":10}]}]"""
             val body = when (path) {
@@ -31,6 +40,7 @@ class ProgressionSnapshotReaderTest {
                 "/my/details" -> """{"data":{"username":"account"}}"""
                 "/my/characters" -> """{"data":[${Json.encodeToString(Character.serializer(), character())}]}"""
                 "/my/bank" -> """{"data":{"slots":50,"expansions":0,"next_expansion_cost":3500,"gold":0}}"""
+                "/seasonal_offerings", "/my/crafter/offerings" -> """{"data":{"date":"1970-01-01","expires_at":"1970-01-02T00:00:00Z","offerings":[]}}"""
                 "/events", "/events/active", "/npcs/items", "/my/bank/items", "/my/pending_items" -> page("[]", 0)
                 else -> error("Unexpected upstream read: $path")
             }
@@ -41,16 +51,39 @@ class ProgressionSnapshotReaderTest {
             override suspend fun put(settings: CharacterSettings) = error("Snapshot must not change settings")
         }
         ArtifactsMMOClient(token = "mock-token", engine = engine).use { client ->
-            val reader = ProgressionSnapshotReader(client, BankState(client, backgroundScope), settings, { emptyMap() })
+            var queueReads = 0
+            var queueOverflow = false
+            val spec = TaskSpec.Gather("mining", "ore_rocks")
+            val row = QueuedTask(77, spec.typeName, spec.toJson(), 60, TaskSource.MANUAL, TaskStatus.PENDING, createdAtMillis = 0, updatedAtMillis = 0)
+            val reader = ProgressionSnapshotReader(client, BankState(client, backgroundScope), settings, { emptyMap() },
+                clock = { 1_000L }, readTasks = {
+                    queueReads++
+                    if (queueOverflow) (1L..201L).map { row.copy(id = it) } else listOf(row)
+                })
             val snapshot = reader.capture()
             assertTrue(snapshot.bankItems.isEmpty())
             assertEquals(40, snapshot.characters.single().levels["combat"])
             assertEquals(32, snapshot.characters.single().levels["jewelrycrafting"])
+            assertEquals(listOf(row), snapshot.queuedTasks)
+            assertEquals("1970-01-01", snapshot.offerings["crafter"]?.date)
             reader.capture()
             assertEquals(1, paths.count { it == "/items" })
             assertEquals(1, paths.count { it == "/achievements" })
             assertEquals(2, paths.count { it == "/my/bank/items" })
             assertEquals(2, paths.count { it == "/accounts/account/achievements" })
+            assertEquals(2, paths.count { it == "/my/crafter/offerings" })
+            assertEquals(2, queueReads)
+            offeringsAvailable = false
+            val partial = reader.capture()
+            assertTrue(partial.offerings.isEmpty())
+            assertTrue(partial.captureWarnings.any { "rotation unavailable" in it })
+            assertEquals(listOf(row), partial.queuedTasks)
+            queueOverflow = true
+            val bounded = reader.capture()
+            assertFalse(bounded.queueCoverageComplete)
+            assertEquals(200, bounded.queuedTasks.size)
+            cancelDaily = true
+            assertFailsWith<CancellationException> { reader.capture() }
         }
     }
 

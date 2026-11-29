@@ -82,7 +82,11 @@ class Engine(
     val progression by lazy {
         val reader = ProgressionSnapshotReader(client, bankState, settings, {
             if (::pool.isInitialized) pool.statuses.mapValues { it.value.value } else emptyMap()
-        }, taskPriority = { id -> queue.get(id)?.priority })
+        }, taskPriority = { id -> queue.get(id)?.priority }, readTasks = {
+            queue.list(com.artifactsmmo.domain.queue.TaskFilter(
+                statuses = com.artifactsmmo.domain.queue.TaskStatus.entries.filterNot { it.isTerminal }.toSet(),
+                limit = ProgressionSnapshotReader.MAX_QUEUE_ROWS + 1))
+        })
         ProgressionService(configs, reader::capture)
     }
     private val fighting = FightingExecutor(helper)

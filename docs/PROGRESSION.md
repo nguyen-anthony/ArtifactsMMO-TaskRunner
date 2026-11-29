@@ -1,6 +1,6 @@
 # Achievement progression campaign
 
-## Implemented milestone: current-account dry run
+## Implemented milestones: current-account dry run and queue-aware refinement
 
 Branch: `feature/achievement-progression`, based on `redesign-queue-infrastructure`.
 
@@ -22,6 +22,58 @@ Open **Progression** in the SPA (`#/progression`):
 
 The home Docker deployment needs the normal server and web rebuild/redeploy to
 expose this page. Do not run a second production engine locally alongside it.
+
+### Queue-aware refinement
+
+The preview now explains the next batch in more detail:
+
+- Craft and training proposals show recipe input quantities, usable bank stock,
+  the recipient's inventory, bank reservations, shortages and pending rewards.
+- Achievement details show missing intermediate/leaf material chains, skill
+  unlocks and the final achievement action. Recipe yields and shared inputs within
+  a goal's dependency tree are accounted for. Bills for separate goals remain
+  independent; do not sum overlapping achievement bills as a campaign budget.
+- Live pending/running/suspended queue rows are inspected without mutating them.
+  A matching achievement action or material-production step waits on related
+  work. Output is not added to bank stock and task completion never supplies
+  achievement credit. Expired/terminal rows do not suppress proposals.
+- Craft-and-recycle tasks can supply lifetime crafting credit but are **not**
+  treated as promised bank output. Processed gathering likewise does not promise
+  raw material stock. Known queued consumers are displayed alongside shortages;
+  this is not yet a complete reservation ledger for every task type.
+- Queue capture is bounded to 200 rows plus an overflow sentinel. A failed,
+  truncated or unreadable queue disables unmatched character assignments and
+  marks them review-only rather than silently ignoring existing work.
+- Daily offering candidates preserve accepted brackets, skip completed categories,
+  prefer ready inputs/current XP brackets, and recognize existing daily work.
+  Rotation/per-character reads are optional: errors, mismatches and expiration
+  produce warnings, not made-up zero progress or automatic acceptance.
+- Active events show captured deadlines. Event, daily and task expiry can make a
+  cached preview stale before the normal ten-minute TTL, without bypassing refresh
+  throttling. Preparation, route and combat feasibility remain explicit reviews.
+
+Goal IDs now encode season, achievement code and objective definition
+(type/target/threshold), rather than objective list position. They survive
+reordering, progress updates and patch-version changes; they change across seasons
+or objective-definition changes. They are logical identities, **not** persistent
+campaign-owned task links. No database migration or execution switch was added.
+
+### Reviewing your real account after deployment
+
+Development validation uses fixtures and mocked HTTP; it has not inspected your
+authenticated account. Rebuild/redeploy your existing server and web, then:
+
+1. Refresh Progression and verify the captured roster, specialist roles and levels.
+2. Check the bank/material bills against stock you want protected. Pending items
+   and other characters' equipment cannot fund the displayed bills.
+3. Inspect `waiting work` goals and their task IDs. Confirm manual work and future
+   schedules are intentionally being left alone, not duplicated.
+4. Inspect the equipment crafter's next skill unlock and bounded training inputs.
+5. Review accepted daily brackets, available inputs and event deadlines.
+6. Share any surprising goal, proposal or material bill before execution is enabled.
+
+The acceptance review is still human-led. Nothing in this milestone queues work,
+accepts offerings, claims items, or spends gold/currency.
 
 ### Safety boundary
 
@@ -93,6 +145,8 @@ Sources: [live API](https://api.artifactsmmo.com/),
   lifetime progress from stock, chooses bounded recipe/gathering steps, proposes
   specialist training at current unlocks, coalesces overlaps, and allocates one
   ordinary proposal per eligible character with a shared bank input budget.
+- `ProgressionWorkContext.kt`: read-only queue interpretation and related-work links.
+- `ProgressionPlanDetails.kt`: bounded material bills, dependency chains and daily candidates.
 - `ProgressionService.kt`: on-demand cache, failed-refresh handling and policy
   persistence through existing `config_entries` (`progression/default`). No
   database schema migration is needed for this preview milestone.
@@ -111,8 +165,11 @@ No background campaign job is started. An enabled page open can refresh a snapsh
 older than ten minutes. Explicit refreshes are limited to one attempt per minute,
 including failures. Concurrent requests share one service mutex. Static item,
 resource, monster, achievement, event and NPC catalogs are fetched in pages of 25 and cached
-for up to 24 hours within a season/version. Account/bank/event/pending reads are
+for up to 24 hours within a season/version. Account/bank/event/pending/queue reads are
 fresh per capture. Read requests still count toward the game's shared IP limits.
+Daily context adds one public rotation GET and up to five character-offering GETs
+per refresh; these reuse the existing client and limiter. No action or simulation
+endpoint is called to construct a preview.
 
 Partial or changing pagination rejects the capture. Empty bank contents are valid.
 Account achievement codes, points and objective definitions must match the full
@@ -133,12 +190,15 @@ rebuilds from game state rather than replaying stale proposals.
   account-time optimizer. Shared material branches are next-batch estimates,
   not the final aggregate season bill.
 - Skill-training previews identify a current eligible recipe/node and next unlock;
-  they do not yet generate a complete validated training material bill.
+  they show a bounded batch input bill, not an exact XP-to-level material total.
 - Only bank stock not reserved by current plans and the selected crafter's
   inventory can fund a direct craft. Other characters' equipment and pending
   rewards are displayed/recognized but are not assumed transferable now.
-- Existing task IDs/priorities are shown, not used to change queues. Full queued
-  production commitments and goal/task ownership tracking are future work.
+- Existing task IDs/priorities are shown and related work suppresses duplicates,
+  without changing queues. Quantified future production commitments, complete
+  reservations and persistent goal/task ownership tracking remain future work.
+- Daily candidates use coarse stock/bracket preferences, not an optimal time or
+  combat-safe sourcing calculation. Their independent bills can compete for stock.
 - An exhausted recipe source/cycle is blocked, not automatically bought/deleted.
 - Current XP estimator is Season 9-specific. Future mechanics need verification.
 - Actual server objective progress is authoritative; do not infer completed
@@ -146,8 +206,8 @@ rebuilds from game state rather than replaying stale proposals.
 
 ## Next milestones
 
-1. Review dry-run decisions against the existing account. Improve snapshot freshness,
-   aggregate demand and goal status explanations where needed.
+1. Review the refined dry run against the deployed account. Calibrate decisions
+   and aggregate campaign demand where the review reveals gaps.
 2. Add persistent campaign goal/task linkage, compound account-stock/objective stop
    conditions, reservations for all consumers and bounded no-progress recovery.
 3. Build a tested executable 1→10 vertical slice that also resumes mid-season.
@@ -173,6 +233,10 @@ From `web/`, use `npm run check` and `npm run build`. No new dependencies are re
 Coverage includes mid-season levels, unknown progress, recipe yields, overlap,
 roles/exclusions, event waits, empty banks, shared ingredients, refresh failure and
 throttling, authentication, and proving previews do not touch queue/worker operations.
+Refinement tests add stable objective identity, queue-aware duplicate suppression,
+recycle/processed-output provenance, pending stock separation, dependency-tree
+stock sharing, bounded training bills, accepted daily brackets, optional-read
+failure/cancellation, queue overflow and early deadline staleness.
 
 The domain/client/engine/server test command and frontend checks/build succeeded
 locally. Database-backed Testcontainers tests were skipped because no Docker

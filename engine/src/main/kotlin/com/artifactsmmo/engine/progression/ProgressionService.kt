@@ -38,7 +38,7 @@ class ProgressionService(
     private suspend fun stateLocked(config: ProgressionConfig, refresh: Boolean = false): ProgressionState {
         if (!config.enabled) return ProgressionState(config)
         val now = clock()
-        val due = snapshot == null || now - snapshot!!.capturedAtMillis >= ttlMillis
+        val due = snapshot?.let { isDue(it, now) } ?: true
         if ((refresh || due) && (lastAttempt == null || now - lastAttempt!! >= minimumRefreshMillis)) {
             lastAttempt = now
             try {
@@ -62,7 +62,14 @@ class ProgressionService(
             null
         }
         return ProgressionState(config, plan, lastAttempt, lastError,
-            stale = previous != null && (lastError != null || now - previous.capturedAtMillis >= ttlMillis),
+            stale = previous != null && (lastError != null || isDue(previous, now)),
             refreshAfterMillis = lastAttempt?.plus(minimumRefreshMillis))
     }
+
+    /** Daily/event/task deadlines can expire before the ordinary ten-minute cache lifetime. */
+    private fun isDue(s: ProgressionSnapshot, now: Long): Boolean =
+        now - s.capturedAtMillis >= ttlMillis ||
+            s.activeEvents.any { it.expiresAtMillis?.let { expiry -> expiry <= now } == true } ||
+            s.offerings.values.any { ProgressionPlanDetails.parseTime(it.expiresAt)?.let { expiry -> expiry <= now } == true } ||
+            s.queuedTasks.any { it.expiresAtMillis?.let { expiry -> expiry > s.capturedAtMillis && expiry <= now } == true }
 }
