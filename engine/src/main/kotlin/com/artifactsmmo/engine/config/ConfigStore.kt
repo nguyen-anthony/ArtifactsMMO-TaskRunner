@@ -11,6 +11,7 @@ import com.artifactsmmo.core.task.RaidConfig
 import com.artifactsmmo.core.task.TaskMasterConfig
 import com.artifactsmmo.core.task.ThresholdSettings
 import com.artifactsmmo.core.task.ToolKitConfig
+import com.artifactsmmo.domain.progression.ProgressionConfig
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -37,12 +38,22 @@ object ConfigKinds {
     const val CLEANUP = "cleanup"
     const val GE = "ge"
     const val TASK_MASTER = "task_master"
+    const val PROGRESSION = "progression"
 }
 
 private val configJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
 /** Typed access to the documents the engine understands. */
 class TypedConfigs(private val store: ConfigStore) {
+    /** Unlike optional legacy settings, malformed campaign policy fails closed. */
+    suspend fun progression(): ProgressionConfig = store.list(ConfigKinds.PROGRESSION)["default"]
+        ?.let { configJson.decodeFromJsonElement(ProgressionConfig.serializer(), it).also(ProgressionConfig::validate) }
+        ?: ProgressionConfig()
+
+    suspend fun putProgression(c: ProgressionConfig) {
+        c.validate()
+        store.put(ConfigKinds.PROGRESSION, "default", configJson.encodeToJsonElement(ProgressionConfig.serializer(), c))
+    }
     suspend fun events(): List<EventConfig> = decodeAll(ConfigKinds.EVENT, EventConfig.serializer())
     suspend fun raids(): List<RaidConfig> = decodeAll(ConfigKinds.RAID, RaidConfig.serializer())
     suspend fun offerings(): List<OfferingConfig> = decodeAll(ConfigKinds.OFFERING, OfferingConfig.serializer())

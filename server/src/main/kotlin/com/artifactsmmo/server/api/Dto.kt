@@ -5,6 +5,7 @@ import com.artifactsmmo.domain.queue.StopCondition
 import com.artifactsmmo.domain.queue.TaskRequirements
 import com.artifactsmmo.domain.task.TaskSpec
 import com.artifactsmmo.engine.Engine
+import com.artifactsmmo.engine.progression.ProgressionService
 import com.artifactsmmo.engine.config.ConfigStore
 import com.artifactsmmo.engine.queue.TaskQueue
 import com.artifactsmmo.engine.worker.CharacterSettingsStore
@@ -19,6 +20,7 @@ interface ApiBackend {
     val configStore: ConfigStore
     /** Null until this process holds the instance lock and the engine has booted. */
     val engine: Engine?
+    val progression: ProgressionService? get() = engine?.progression
 }
 
 /**

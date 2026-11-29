@@ -20,13 +20,37 @@ data class MyDetails(
 
 /**
  * A single achievement entry returned by GET /accounts/{username}/achievements.
- * Only [code] and [completedAt] are needed for access-condition checks.
+ * Access checks use [code]/[completedAt]; progression also retains objectives and rewards.
  */
 @Serializable
 data class Achievement(
     val code: String,
     /** Non-null when the achievement has been completed. */
-    @SerialName("completed_at") val completedAt: String? = null
+    @SerialName("completed_at") val completedAt: String? = null,
+    val name: String = code,
+    val description: String = "",
+    val points: Int? = null,
+    /** Null means an incomplete/older response, not an achievement with no objectives. */
+    val objectives: List<AchievementObjective>? = null,
+    val rewards: AchievementRewards? = null,
 ) {
     val isCompleted: Boolean get() = completedAt != null
 }
+
+@Serializable
+data class AchievementObjective(
+    val type: String,
+    val target: String? = null,
+    val total: Int,
+    /** Missing progress must not be mistaken for a known zero. */
+    val progress: Int? = null,
+)
+
+@Serializable
+data class AchievementRewards(val gold: Int = 0, val items: List<SimpleItem>? = null)
+
+@Serializable
+data class GameStatus(val version: String, val season: GameSeason)
+
+@Serializable
+data class GameSeason(val number: Int, val name: String)

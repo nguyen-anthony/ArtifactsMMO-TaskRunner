@@ -25,6 +25,8 @@ import com.artifactsmmo.core.task.ToolKitPlan
 import com.artifactsmmo.core.task.WebSocketManager
 import com.artifactsmmo.engine.config.ConfigStore
 import com.artifactsmmo.engine.config.TypedConfigs
+import com.artifactsmmo.engine.progression.ProgressionService
+import com.artifactsmmo.engine.progression.ProgressionSnapshotReader
 import com.artifactsmmo.engine.queue.TaskQueue
 import com.artifactsmmo.engine.realtime.EventTaskProducer
 import com.artifactsmmo.engine.realtime.LegacyEventPlanner
@@ -76,6 +78,13 @@ class Engine(
     val contentCache = ContentCache(client.content)
     val bankState = BankState(client, scope, logger)
     val helper = ActionHelper(client, contentCache, bankState)
+    /** Opt-in, on-demand dry run. Not a producer and never starts workers or game actions. */
+    val progression by lazy {
+        val reader = ProgressionSnapshotReader(client, bankState, settings, {
+            if (::pool.isInitialized) pool.statuses.mapValues { it.value.value } else emptyMap()
+        }, taskPriority = { id -> queue.get(id)?.priority })
+        ProgressionService(configs, reader::capture)
+    }
     private val fighting = FightingExecutor(helper)
     val gearOptimizer get() = fighting.gearOptimizer
     val coop = CoopOptimizer(helper, fighting.gearOptimizer, client)

@@ -129,6 +129,44 @@ export interface CharacterProfile {
 
 export interface LogLine { timestampMillis: number; character?: string; message: string }
 export interface Me { loggedIn: boolean; engineRunning: boolean; paused?: string }
+
+/** Domain progression models. This milestone is preview-only; it has no executable task payload. */
+export interface ProgressionConfig {
+  enabled: boolean
+  equipmentCrafter: string | null
+  leadCook: string | null
+  leadAlchemist: string | null
+  excludedCharacters: string[]
+  levelSpread: number
+}
+export type ProgressionGoalStatus = 'COMPLETE' | 'PROPOSED' | 'BLOCKED' | 'WAITING_EVENT' | 'NEEDS_REVIEW' | 'UNKNOWN'
+export interface ProgressionCharacter {
+  name: string; levels: Record<string, number>; xp: Record<string, number>
+  inventory: Record<string, number>; equipped: Record<string, number>
+  enabled: boolean; allowedTypes?: string[] | null
+  currentTaskId?: number | null; currentTaskType?: string | null; currentTaskPriority?: number | null
+}
+export interface ProgressionGoal {
+  id: string; achievementCode: string; achievementName: string; points: number
+  type: string; target?: string | null; total: number; progress?: number | null; remaining?: number | null
+  owned: number; status: ProgressionGoalStatus; detail: string
+}
+export interface ProgressionRecommendation {
+  character?: string | null; action: string; code: string; skill?: string | null
+  quantity?: number | null; targetLevel?: number | null; goalIds: string[]; reason: string
+  prerequisites: string[]; priority: number; status: ProgressionGoalStatus
+  quantityTarget?: string | null
+}
+export interface ProgressionPlan {
+  computedAtMillis: number; seasonNumber: number; seasonName: string; gameVersion: string
+  points: number; totalPoints: number; completedAchievements: number; totalAchievements: number; finished: boolean
+  characters: ProgressionCharacter[]; goals: ProgressionGoal[]; recommendations: ProgressionRecommendation[]
+  bankSlots: number; bankUsedSlots: number; bankGold: number; nextExpansionCost: number; warnings: string[]; mode: 'dry_run'
+}
+export interface ProgressionState {
+  config: ProgressionConfig; plan?: ProgressionPlan | null; lastAttemptAtMillis?: number | null
+  lastError?: string | null; stale: boolean; refreshAfterMillis?: number | null
+}
 export interface RateWindow { limit: number; windowMillis: number; used: number }
 
 export interface Catalog {

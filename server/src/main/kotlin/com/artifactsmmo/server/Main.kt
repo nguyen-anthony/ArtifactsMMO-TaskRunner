@@ -14,6 +14,7 @@ import com.artifactsmmo.server.api.geRoutes
 import com.artifactsmmo.server.api.loadoutRoutes
 import com.artifactsmmo.server.api.toolKitRoutes
 import com.artifactsmmo.server.api.thresholdRoutes
+import com.artifactsmmo.server.api.progressionRoutes
 import com.artifactsmmo.server.api.authRoutes
 import com.artifactsmmo.server.api.installSessions
 import io.ktor.http.HttpStatusCode
@@ -100,6 +101,7 @@ fun Application.module(
                 loadoutRoutes(backend)
                 toolKitRoutes(backend)
                 thresholdRoutes(backend)
+                progressionRoutes(backend)
             }
         }
     }

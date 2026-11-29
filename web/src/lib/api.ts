@@ -8,6 +8,7 @@ import type {
   OfferingOverview, OfferingPreview, KnownLoadout, ToolKitConfig, ToolKitState, GearFocusConfig, FoodConfig,
   BankThreshold, ThresholdSettings, ThresholdsState, CleanupConfig, CleanupState, GePrice, ActiveEvent,
   GeOrdersPage, GeMarket, GeOrder, GeHistory, GePending, GeConfig, GeConfigState, TaskMasterConfig,
+  ProgressionConfig, ProgressionState,
 } from './types'
 
 export class ApiError extends Error {
@@ -41,6 +42,9 @@ export interface CreateTask {
 
 export const api = {
   me: () => request<Me>('GET', '/me'),
+  progression: () => request<ProgressionState>('GET', '/progression'),
+  refreshProgression: () => request<ProgressionState>('POST', '/progression/refresh'),
+  saveProgression: (config: ProgressionConfig) => request<ProgressionState>('PUT', '/progression/config', config),
   login: (key: string) => request<Me>('POST', '/login', { key }),
   logout: () => request<void>('POST', '/logout'),
 
