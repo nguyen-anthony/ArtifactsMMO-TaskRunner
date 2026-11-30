@@ -12,6 +12,7 @@ import com.artifactsmmo.core.task.TaskMasterConfig
 import com.artifactsmmo.core.task.ThresholdSettings
 import com.artifactsmmo.core.task.ToolKitConfig
 import com.artifactsmmo.domain.progression.ProgressionConfig
+import com.artifactsmmo.domain.progression.CampaignExecutionState
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -39,12 +40,18 @@ object ConfigKinds {
     const val GE = "ge"
     const val TASK_MASTER = "task_master"
     const val PROGRESSION = "progression"
+    const val PROGRESSION_EXECUTION = "progression_execution"
 }
 
 private val configJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
 /** Typed access to the documents the engine understands. */
 class TypedConfigs(private val store: ConfigStore) {
+    suspend fun campaignExecution(): CampaignExecutionState = store.list(ConfigKinds.PROGRESSION_EXECUTION)["default"]
+        ?.let { configJson.decodeFromJsonElement(CampaignExecutionState.serializer(), it) } ?: CampaignExecutionState()
+
+    suspend fun putCampaignExecution(state: CampaignExecutionState) = store.put(ConfigKinds.PROGRESSION_EXECUTION,
+        "default", configJson.encodeToJsonElement(CampaignExecutionState.serializer(), state))
     /** Unlike optional legacy settings, malformed campaign policy fails closed. */
     suspend fun progression(): ProgressionConfig = store.list(ConfigKinds.PROGRESSION)["default"]
         ?.let { configJson.decodeFromJsonElement(ProgressionConfig.serializer(), it).also(ProgressionConfig::validate) }

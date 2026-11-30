@@ -15,6 +15,9 @@ import kotlinx.serialization.json.jsonObject
  */
 @Serializable
 sealed class TaskSpec {
+    /** Dedicated guarded executor; never mapped to unrestricted legacy crafting/gathering. */
+    @Serializable @SerialName("campaign_run")
+    data class CampaignRun(val runId: String) : TaskSpec()
     /** The `type` column value (same as the serial name). */
     val typeName: String get() = TYPE_NAMES.getValue(this::class.simpleName!!)
 
@@ -245,6 +248,7 @@ sealed class TaskSpec {
         fun fromJson(json: JsonObject): TaskSpec = SpecJson.decodeFromJsonElement(serializer(), json)
 
         private val TYPE_NAMES = mapOf(
+            "CampaignRun" to "campaign_run",
             "Gather" to "gather", "Fight" to "fight", "Craft" to "craft", "TaskMaster" to "task_master",
             "BankWithdraw" to "bank_withdraw", "BankRecycle" to "bank_recycle", "BankDelete" to "bank_delete",
             "InventoryDeposit" to "inventory_deposit", "InventoryRecycle" to "inventory_recycle",

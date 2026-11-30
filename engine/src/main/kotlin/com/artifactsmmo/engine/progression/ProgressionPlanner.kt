@@ -27,6 +27,7 @@ data class ProgressionSnapshot(
     val offerings: Map<String, CharacterSeasonalOfferings> = emptyMap(),
     val activeEvents: List<ProgressionEventWindow> = emptyList(),
     val captureWarnings: List<String> = emptyList(),
+    val campaignRuns: List<com.artifactsmmo.domain.progression.CampaignRun> = emptyList(),
 )
 
 /** Conservative first milestone: bounded next-work proposals, not an executable season plan. */

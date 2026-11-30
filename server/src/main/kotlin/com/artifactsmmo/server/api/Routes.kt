@@ -85,6 +85,7 @@ fun Route.apiRoutes(b: ApiBackend) {
         }
         post {
             val req = call.receive<CreateTaskRequest>()
+            if (req.spec is TaskSpec.CampaignRun) return@post call.badRequest("campaign work requires explicit progression approval")
             if (req.spec is TaskSpec.BossFight) return@post call.badRequest("boss fights must be created via POST /api/tasks/group")
             validateCharacter(b, req.assignedCharacter)?.let { return@post call.badRequest(it) }
             // Skill gates the game enforces (gathering/crafting level) become queue
@@ -203,11 +204,13 @@ fun Route.apiRoutes(b: ApiBackend) {
     route("/configs/{kind}") {
         get { call.respond(b.configStore.list(call.parameters["kind"]!!)) }
         put("/{key}") {
+            if (call.parameters["kind"] == "progression_execution") return@put call.badRequest("Execution approvals must use the dedicated progression API")
             val body = call.receive<JsonElement>()
             b.configStore.put(call.parameters["kind"]!!, call.parameters["key"]!!, body)
             call.respond(HttpStatusCode.NoContent)
         }
         delete("/{key}") {
+            if (call.parameters["kind"] == "progression_execution") return@delete call.badRequest("Execution approvals must use the dedicated progression API")
             b.configStore.delete(call.parameters["kind"]!!, call.parameters["key"]!!)
             call.respond(HttpStatusCode.NoContent)
         }

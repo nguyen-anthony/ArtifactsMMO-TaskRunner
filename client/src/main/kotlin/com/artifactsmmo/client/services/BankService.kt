@@ -10,6 +10,8 @@ import io.ktor.client.request.parameter
  * Service for bank operations
  */
 class BankService(transport: ApiTransport) : BaseApiService(transport) {
+    /** Optional process-level reservation check; all item withdrawals still use ApiTransport. */
+    var beforeWithdrawItems: suspend (String, List<SimpleItem>) -> Unit = { _, _ -> }
 
     /**
      * Get bank details
@@ -56,6 +58,7 @@ class BankService(transport: ApiTransport) : BaseApiService(transport) {
      * Withdraw items from the bank
      */
     suspend fun withdrawItems(characterName: String, items: List<SimpleItem>): BankItemTransactionData {
+        beforeWithdrawItems(characterName, items)
         return post<ApiResponse<BankItemTransactionData>>("/my/$characterName/action/bank/withdraw/item", items).data
     }
 
@@ -66,4 +69,3 @@ class BankService(transport: ApiTransport) : BaseApiService(transport) {
         return post<ApiResponse<Character>>("/my/$characterName/action/bank/buy_expansion").data
     }
 }
-

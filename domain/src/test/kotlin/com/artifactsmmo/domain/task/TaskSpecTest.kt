@@ -7,6 +7,7 @@ class TaskSpecTest {
     @Test
     fun `every spec round-trips through JSON and reports its type`() {
         val specs = listOf(
+            TaskSpec.CampaignRun("approved-run"),
             TaskSpec.Gather("mining", "copper_rocks", targetItemCode = "copper_bar"),
             TaskSpec.Gather("woodcutting", "ash_tree", gearFocus = GearFocus.WISDOM),
             TaskSpec.Fight("chicken", equip = listOf(EquipPlan("weapon", "copper_dagger", "bank")),

@@ -25,6 +25,7 @@ export function describeSpec(s: TaskSpec): string {
       ? `Offering ${s.offeringId}`
       : `Daily offerings${s.categories?.length ? ` (${s.categories.join(', ')})` : ''}`
     case 'toolkit_sync': return 'Sync tool kit'
+    case 'campaign_run': return `Campaign slice ${s.runId}`
     case 'ge_sell': return `GE sell ${s.quantity}× ${s.itemCode} ${s.buyOrderId ? `into order @${s.price}` : s.undercut === false ? `@${s.price}` : `(undercut, min ${s.price})`}`
     case 'ge_buy': return `GE buy ${s.quantity}× ${s.itemCode} ≤${s.maxPrice}`
     case 'ge_buy_order': return `GE buy order ${s.quantity}× ${s.itemCode} @${s.price}`

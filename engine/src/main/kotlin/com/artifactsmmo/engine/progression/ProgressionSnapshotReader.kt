@@ -8,6 +8,8 @@ import com.artifactsmmo.domain.progression.ProgressionCharacter
 import com.artifactsmmo.domain.progression.ProgressionEventWindow
 import com.artifactsmmo.domain.queue.QueuedTask
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import com.artifactsmmo.engine.worker.CharacterSettingsStore
 import com.artifactsmmo.engine.worker.WorkerStatus
 
@@ -20,6 +22,7 @@ class ProgressionSnapshotReader(
     private val taskPriority: suspend (Long) -> Int? = { null },
     private val clock: () -> Long = System::currentTimeMillis,
     private val readTasks: suspend () -> List<QueuedTask> = { emptyList() },
+    private val readCampaigns: suspend () -> List<com.artifactsmmo.domain.progression.CampaignRun> = { emptyList() },
 ) {
     private data class Catalog(
         val identity: GameStatus, val fetchedAt: Long,
@@ -28,8 +31,13 @@ class ProgressionSnapshotReader(
         val achievements: List<Achievement>,
     )
     private var catalog: Catalog? = null
+    private val mutex = Mutex()
 
-    suspend fun capture(): ProgressionSnapshot {
+    suspend fun capture(): ProgressionSnapshot = mutex.withLock { captureLocked() }
+    /** Execution revalidates account/stock/queue, but never needs daily-offering context. */
+    suspend fun captureForExecution(): ProgressionSnapshot = mutex.withLock { captureLocked(includeOfferings = false) }
+
+    private suspend fun captureLocked(includeOfferings: Boolean = true): ProgressionSnapshot {
         val status = client.content.getGameStatus()
         val static = catalog?.takeIf { it.identity == status && clock() - it.fetchedAt < 24 * 60 * 60_000L } ?: Catalog(
             status, clock(),
@@ -60,7 +68,7 @@ class ProgressionSnapshotReader(
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { queueComplete = false; warnings += "Queue read failed; duplicate-work checks are unavailable."; emptyList() }
         val offerings = mutableMapOf<String, CharacterSeasonalOfferings>()
-        try {
+        if (includeOfferings) try {
             val rotation = client.offerings.getDaily()
             profiles.forEach { c ->
                 try {
@@ -105,6 +113,7 @@ class ProgressionSnapshotReader(
             static.items, static.resources, static.monsters, static.events, static.npcItems,
             bank, stock, bankState.reservations.available(emptySet(), stock), currentEvents.map { it.code }.toSet(), pending,
             queuedTasks = tasks, queueCoverageComplete = queueComplete, offerings = offerings,
+            campaignRuns = readCampaigns(),
             activeEvents = currentEvents.map { ProgressionEventWindow(it.code, it.name, it.content.code, it.content.type,
                 ProgressionPlanDetails.parseTime(it.expiresAt)) }, captureWarnings = warnings)
     }

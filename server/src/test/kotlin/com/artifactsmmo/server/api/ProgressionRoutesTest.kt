@@ -6,6 +6,10 @@ import com.artifactsmmo.engine.config.ConfigStore
 import com.artifactsmmo.engine.config.TypedConfigs
 import com.artifactsmmo.engine.progression.ProgressionService
 import com.artifactsmmo.engine.progression.ProgressionSnapshot
+import com.artifactsmmo.engine.progression.CampaignController
+import com.artifactsmmo.domain.progression.ProgressionCharacter
+import com.artifactsmmo.domain.progression.ProgressionConfig
+import com.artifactsmmo.domain.queue.*
 import com.artifactsmmo.engine.queue.TaskQueue
 import com.artifactsmmo.engine.worker.CharacterSettingsStore
 import com.artifactsmmo.server.ServerConfig
@@ -30,6 +34,70 @@ class ProgressionRoutesTest {
         error("Dry run must not touch ${method.name}")
     } as T
     private val cfg = ServerConfig.fromEnv(emptyMap()).copy(adminApiKey = "test-key", cookieSecure = false)
+
+    @Test fun `execution requires acknowledgement and separate resume while generic APIs cannot forge approvals`() = testApplication {
+        val store = Memory()
+        val configs = TypedConfigs(store)
+        val rows = mutableMapOf<Long, QueuedTask>()
+        val queue = Proxy.newProxyInstance(TaskQueue::class.java.classLoader, arrayOf(TaskQueue::class.java)) { _, method, args ->
+            when (method.name) {
+                "enqueue" -> {
+                    val task = args[0] as NewTask
+                    QueuedTask(1, task.type, task.spec, task.priority, task.source, TaskStatus.PENDING,
+                        assignedCharacter = task.assignedCharacter, dedupeKey = task.dedupeKey,
+                        expiresAtMillis = task.expiresAtMillis, createdAtMillis = 1_000, updatedAtMillis = 1_000).also { rows[1] = it }
+                }
+                "get" -> rows[args[0] as Long]
+                "cancel" -> { val id = args[0] as Long; rows[id] = rows.getValue(id).copy(status = TaskStatus.CANCELLED); Unit }
+                else -> error("Unexpected queue operation ${method.name}")
+            }
+        } as TaskQueue
+        val snapshot = ProgressionSnapshot(1_000, GameStatus("9.0.0", GameSeason(9, "Season")),
+            listOf(Achievement("ore", points = 1, objectives = listOf(AchievementObjective("gathering", "ore", 100, 0)))),
+            listOf(ProgressionCharacter("crafter", mapOf("mining" to 40))),
+            listOf(Item("Ore", "ore", 1, "resource", "", "", tradeable = true)),
+            listOf(Resource("Ore", "ore_rocks", "mining", 1, listOf(DropRate("ore", 1, 1, 1)))),
+            emptyList(), emptyList(), emptyList(), Bank(50, 0, 1000, 0), emptyMap(), emptyMap())
+        val service = CampaignController(configs, queue, { snapshot }, { 1_000 })
+        val backend = object : ApiBackend {
+            override val configStore = store
+            override val queue = queue
+            override val settings: CharacterSettingsStore = untouched()
+            override val engine: Engine? = null
+            override val campaign = service
+        }
+        configs.putProgression(ProgressionConfig(enabled = true))
+        val goalId = com.artifactsmmo.engine.progression.ProgressionPlanner().plan(snapshot, configs.progression()).goals.single().id
+        application { module(null, backend, cfg) }
+        assertEquals(HttpStatusCode.Unauthorized, client.post("/api/progression/execution/approve").status)
+        val c = createClient { install(HttpCookies) }
+        c.post("/api/login") { contentType(ContentType.Application.Json); setBody("""{"key":"test-key"}""") }
+        assertEquals(HttpStatusCode.BadRequest, c.post("/api/progression/execution/approve") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"goalId":"$goalId","character":"crafter","previewCapturedAtMillis":1000}""")
+        }.status)
+        assertTrue(rows.isEmpty())
+        val approved = c.post("/api/progression/execution/approve") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"goalId":"$goalId","character":"crafter","previewCapturedAtMillis":1000,"acknowledgeExecution":true}""")
+        }
+        assertEquals(HttpStatusCode.OK, approved.status, approved.bodyAsText())
+        assertTrue(approved.bodyAsText().contains("PAUSED"))
+        val run = service.state().runs.single()
+        assertFalse(service.allowed(rows.getValue(1)))
+        assertEquals(HttpStatusCode.OK, c.post("/api/progression/execution/${run.id}/resume").status)
+        assertTrue(service.allowed(rows.getValue(1)))
+        assertEquals(HttpStatusCode.OK, c.post("/api/progression/execution/${run.id}/pause").status)
+        assertFalse(service.allowed(rows.getValue(1)))
+        assertEquals(HttpStatusCode.BadRequest, c.put("/api/configs/progression_execution/default") {
+            contentType(ContentType.Application.Json); setBody("{}")
+        }.status)
+        assertEquals(HttpStatusCode.BadRequest, c.post("/api/tasks") {
+            contentType(ContentType.Application.Json); setBody("""{"spec":{"kind":"campaign_run","runId":"${run.id}"}}""")
+        }.status)
+        assertEquals(HttpStatusCode.OK, c.post("/api/progression/execution/${run.id}/stop").status)
+        assertEquals(TaskStatus.CANCELLED, rows.getValue(1).status)
+    }
 
     @Test fun `progression requires auth and saving preview policy never touches queue or workers`() = testApplication {
         var captures = 0

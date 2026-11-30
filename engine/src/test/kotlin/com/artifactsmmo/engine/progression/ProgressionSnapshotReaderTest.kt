@@ -88,7 +88,7 @@ class ProgressionSnapshotReaderTest {
     }
 
     @OptIn(kotlin.time.ExperimentalTime::class)
-    private fun character() = Character(
+    internal fun character() = Character(
         name = "crafter", account = "account", skin = "skin", level = 40, xp = 0, maxXp = 100,
         gold = 0, speed = 0,
         miningLevel = 40, miningXp = 0, miningMaxXp = 100,

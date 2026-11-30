@@ -2,6 +2,7 @@
   import { api } from '../lib/api'
   import { ago } from '../lib/format'
   import ProgressionMaterials from '../components/ProgressionMaterials.svelte'
+  import CampaignExecution from '../components/CampaignExecution.svelte'
   import type { ProgressionConfig, ProgressionState, ProgressionGoalStatus } from '../lib/types'
 
   let campaign = $state<ProgressionState | null>(null)
@@ -60,8 +61,8 @@
   }
 </script>
 
-<h2>Achievement progression · dry run</h2>
-<p class="muted">Plans from your current account, including mid-season characters. This screen never creates tasks, spends currency, claims items, or changes existing worker assignments. Other configured automation continues normally.</p>
+<h2>Achievement progression</h2>
+<p class="muted">Plans from your current account, including mid-season characters. Previews never enqueue work. The separate opt-in execution section requires goal approval and explicit Resume. Other configured automation continues normally.</p>
 {#if error}<p class="bad" role="alert">{error}</p>{/if}
 {#if message}<p class="muted" role="status">{message}</p>{/if}
 {#if campaign?.lastError}<p class="bad" role="alert">{campaign.lastError}</p>{/if}
@@ -103,9 +104,11 @@
       <button disabled={busy} onclick={save}>Save policy</button>
       <button disabled={busy || !campaign?.config.enabled} onclick={refresh}>Refresh current account</button>
     </div>
-    <p class="muted">Snapshots are cached for ten minutes; opening this page can refresh an enabled stale preview. At most one upstream refresh per minute. Changes to roles use cached data when available. Spending approval and execution are not available in this milestone.</p>
+    <p class="muted">Snapshots are cached for ten minutes; opening this page can refresh an enabled stale preview. At most one preview refresh per minute. Changes to roles use cached data when available. Turning previews off also prevents further campaign execution. Spending is not supported.</p>
   </section>
 {/if}
+
+<CampaignExecution preview={campaign} />
 
 {#if campaign?.stale}<p class="bad">The last good snapshot is stale. Its proposals are historical, not current execution instructions.</p>{/if}
 {#if plan}

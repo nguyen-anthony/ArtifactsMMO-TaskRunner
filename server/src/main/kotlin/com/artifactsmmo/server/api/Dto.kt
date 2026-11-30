@@ -21,6 +21,7 @@ interface ApiBackend {
     /** Null until this process holds the instance lock and the engine has booted. */
     val engine: Engine?
     val progression: ProgressionService? get() = engine?.progression
+    val campaign: com.artifactsmmo.engine.progression.CampaignController? get() = engine?.campaign
 }
 
 /**

@@ -9,6 +9,7 @@ import type {
   BankThreshold, ThresholdSettings, ThresholdsState, CleanupConfig, CleanupState, GePrice, ActiveEvent,
   GeOrdersPage, GeMarket, GeOrder, GeHistory, GePending, GeConfig, GeConfigState, TaskMasterConfig,
   ProgressionConfig, ProgressionState,
+  CampaignStartRequest, CampaignExecutionState,
 } from './types'
 
 export class ApiError extends Error {
@@ -45,6 +46,10 @@ export const api = {
   progression: () => request<ProgressionState>('GET', '/progression'),
   refreshProgression: () => request<ProgressionState>('POST', '/progression/refresh'),
   saveProgression: (config: ProgressionConfig) => request<ProgressionState>('PUT', '/progression/config', config),
+  campaignExecution: () => request<CampaignExecutionState>('GET', '/progression/execution'),
+  approveCampaign: (requestBody: CampaignStartRequest) => request<CampaignExecutionState>('POST', '/progression/execution/approve', requestBody),
+  controlCampaign: (id: string, operation: 'pause' | 'resume' | 'stop') =>
+    request<CampaignExecutionState>('POST', `/progression/execution/${encodeURIComponent(id)}/${operation}`),
   login: (key: string) => request<Me>('POST', '/login', { key }),
   logout: () => request<void>('POST', '/logout'),
 

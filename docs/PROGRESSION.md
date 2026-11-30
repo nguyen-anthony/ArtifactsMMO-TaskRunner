@@ -1,6 +1,6 @@
 # Achievement progression campaign
 
-## Implemented milestones: current-account dry run and queue-aware refinement
+## Implemented milestones: dry-run planning, queue-aware refinement, bounded execution
 
 Branch: `feature/achievement-progression`, based on `redesign-queue-infrastructure`.
 
@@ -55,8 +55,8 @@ The preview now explains the next batch in more detail:
 Goal IDs now encode season, achievement code and objective definition
 (type/target/threshold), rather than objective list position. They survive
 reordering, progress updates and patch-version changes; they change across seasons
-or objective-definition changes. They are logical identities, **not** persistent
-campaign-owned task links. No database migration or execution switch was added.
+or objective-definition changes. Approved execution slices now persist their goal
+identity and queue-task link separately from the preview policy.
 
 ### Reviewing your real account after deployment
 
@@ -72,20 +72,99 @@ authenticated account. Rebuild/redeploy your existing server and web, then:
 5. Review accepted daily brackets, available inputs and event deadlines.
 6. Share any surprising goal, proposal or material bill before execution is enabled.
 
-The acceptance review is still human-led. Nothing in this milestone queues work,
-accepts offerings, claims items, or spends gold/currency.
+The acceptance review is still human-led. Opening/refreshing previews does not
+queue work, accept offerings, claim items, or spend gold/currency.
+
+### Bounded execution slice (disabled until separately approved and resumed)
+
+The **Bounded campaign execution** section can execute one reviewed gathering or
+crafting objective slice, using one explicitly selected character for the whole
+chain. It is not a switch for autonomous seasonal completion.
+
+1. Rebuild/redeploy server and web; review a preview less than two minutes old.
+2. Select an incomplete gathering/crafting objective and its character. Start with
+   one progress unit and a small action budget. The maximums are 25 objective units
+   and 200 action attempts; moves and bank transfers count too.
+3. Check the acknowledgement and **Approve paused slice**. This creates one durable
+   system task at priority 25, but it cannot run while paused.
+4. Inspect the approval/task link, then explicitly **Resume real execution**.
+5. Use **Refresh execution status** to inspect actual official progress/budget.
+   Pause frees the character for other work. Stop cancels only this approval's
+   linked task. No other tasks or producer settings are changed.
+
+Execution restrictions:
+
+- Ordinary gathering and already-unlocked, unconditional recipes only. The same
+  character must have every required skill; equipment skills still require the
+  configured equipment crafter. Training, dynamic helpers, conditional items and
+  routes requiring transitions/potions are deferred.
+- Only standard, unconditioned destinations reachable on foot are allowed.
+  There is no teleport, transition, NPC/GE, gold transfer, gear upgrade/equip,
+  combat, event, offering, recycling, deletion or bank expansion fallback.
+- Existing threshold reserve floors and other bank claims are subtracted before
+  planning a withdrawal. Related queued production or known competing consumers
+  stop the slice for review, rather than cancelling or duplicating user work.
+- Each worker step re-reads season/version, official objective progress, character,
+  bank and queue state. It performs at most one explicit primitive action. Intermediate
+  sourcing reuses the acquisition planner with combat disabled. Crafts send quantity
+  **one craft**, not an unbounded production batch. Recipe yield can overshoot the
+  requested objective-unit slice; official progress remains the stop predicate.
+- A write-ahead durable action debit occurs **before** sending an action. Timeout,
+  ambiguous success and process restart never refund that attempt. On resume,
+  inspect actual server progress/stock/position before deciding the next action.
+- Root achievement crafts have a second durable cap derived from the approved
+  progress increment and recipe yield. Even if stock changes, missing/delayed
+  official credit cannot authorize extra root crafts after that cap; stop for
+  reconciliation instead of blindly repeating an ambiguous craft.
+- Three consecutive debited attempts without observable relevant stock, position
+  or objective-progress changes stop the slice. Rare-drop runs can hit this bound;
+  there is no automatic escalation/reapproval. Budget exhaustion, missing routes,
+  skill/role changes and unknown state also stop for review.
+- Approvals expire after six hours. Paused approvals remain paused after restart;
+  RUNNING approvals resume with the remaining durable budget. Turning previews off
+  prevents further campaign actions. Pause cannot undo an already-authorized,
+  in-flight action; it takes effect before the next authorization.
+- Final crafting outputs may remain in the character inventory. No completion or
+  cancellation cleanup sends further game actions. A stopped slice is not marked
+  achieved merely because a queue task ended.
+
+Approval/budget/progress records (last 20 slices) live in
+`config_entries`, kind `progression_execution`, key `default`. The linked queue
+row is `TaskSpec.CampaignRun`, type `campaign_run`, source `system`; no schema
+migration is needed. The ordinary task API and generic config writes reject
+campaign task creation/approval editing. Only the dedicated authenticated API can
+create an approval, and task execution verifies its exact task ID, character,
+source, priority, dedupe key and run ID.
+
+Approval is saved paused **before** queue insertion/linking. If a process fails
+between those writes, an orphan remains paused and cannot execute: stop it and
+approve again after reviewing fresh state. No automatic enqueue retry can create
+duplicate seasonal work. Normal task preemption/restart retains the same task/run
+identity; execution does not rely on the worker's approximate display counters.
+
+Withdrawal claims are just-in-time, not a reservation of an entire season bill.
+The intended withdrawal is recorded with the durable debit, then freshly granted
+in the shared in-memory ledger before the request. The shared BankService boundary
+checks campaign claims even for legacy consumers. Claims are released after an
+action or suspension; after restart, fresh stock is reconciled and reservations
+are re-acquired rather than assuming old stock is still owned. External game
+clients can still race a withdrawal; API rejection stops/reconciles safely, without
+a purchase fallback. This does not yet provide a fully transactional, account-wide
+material commitment ledger for all producers.
 
 ### Safety boundary
 
 - The campaign starts disabled. Enabling it enables **reads and previews only**.
 - No task is enqueued, reprioritized, cancelled or claimed by the planner.
 - No gold/item currency is spent; bank expansions and purchases remain reviews.
-- No pending item is claimed, no item is deleted, and no character action is sent.
+- Previews claim no pending items, delete no items and send no character actions.
+  Separately approved and resumed slices can perform only the bounded actions above.
 - Existing cleanup, restocking, events, raids, fillers and manual work continue
   according to their existing configuration. Enabling this page does **not** pause
   those other producers.
 - Campaign exclusions do not disable workers or remove shared achievement credit.
-- There is no execution endpoint or execution flag in campaign configuration.
+- Preview configuration contains no execution flag. Dedicated approvals and controls
+  are separate from enabling the preview.
 - Server-side tokens stay in the existing client; the SPA receives no credentials.
 
 ## Policies agreed before implementation
@@ -147,6 +226,10 @@ Sources: [live API](https://api.artifactsmmo.com/),
   ordinary proposal per eligible character with a shared bank input budget.
 - `ProgressionWorkContext.kt`: read-only queue interpretation and related-work links.
 - `ProgressionPlanDetails.kt`: bounded material bills, dependency chains and daily candidates.
+- `CampaignController.kt`: durable approval, task linkage, budgets, pause/resume/stop.
+- `CampaignExecutor.kt` / `SafeCampaignOps.kt`: worker-integrated, single-action,
+  objective-aware execution with no unrestricted legacy crafting/navigation fallback.
+- `CampaignBankGuard.kt`: shared withdrawal-boundary enforcement for in-flight claims.
 - `ProgressionService.kt`: on-demand cache, failed-refresh handling and policy
   persistence through existing `config_entries` (`progression/default`). No
   database schema migration is needed for this preview milestone.
@@ -160,16 +243,25 @@ API:
 | GET | `/api/progression` | Read cached state; capture if enabled and due |
 | POST | `/api/progression/refresh` | Request a rate-limited GET-only capture |
 | PUT | `/api/progression/config` | Persist policy and re-evaluate preview |
+| GET | `/api/progression/execution` | Read/reconcile approval/task status; no game actions |
+| POST | `/api/progression/execution/approve` | Explicit acknowledged goal approval; enqueue paused task |
+| POST | `/api/progression/execution/{id}/resume` | Enable only this approved bounded slice |
+| POST | `/api/progression/execution/{id}/pause` | Persist pause, including when engine is down |
+| POST | `/api/progression/execution/{id}/stop` | Revoke approval; cancel only its linked task |
 
-No background campaign job is started. An enabled page open can refresh a snapshot
+No background campaign producer is started. Explicit approvals run through the
+existing worker pool. An enabled page open can refresh a snapshot
 older than ten minutes. Explicit refreshes are limited to one attempt per minute,
 including failures. Concurrent requests share one service mutex. Static item,
 resource, monster, achievement, event and NPC catalogs are fetched in pages of 25 and cached
 for up to 24 hours within a season/version. Account/bank/event/pending/queue reads are
 fresh per capture. Read requests still count toward the game's shared IP limits.
-Daily context adds one public rotation GET and up to five character-offering GETs
+Daily preview context adds one public rotation GET and up to five character-offering GETs
 per refresh; these reuse the existing client and limiter. No action or simulation
-endpoint is called to construct a preview.
+endpoint is called to construct a preview. Running execution revalidates account,
+bank and queue before each action, reusing cached catalogs but skipping daily reads.
+This adds read traffic under the same gateway limiter; starting a slice is not free
+of upstream read cost.
 
 Partial or changing pagination rejects the capture. Empty bank contents are valid.
 Account achievement codes, points and objective definitions must match the full
@@ -177,8 +269,8 @@ public seasonal catalog; omitted achievements cannot produce false completion.
 Reads are sequential, not atomic: active workers may change progress and stock
 during capture. All future execution must revalidate its own inputs.
 A failed refresh retains the last good preview with an explicit stale/error flag.
-Snapshots/proposals are ephemeral; policy survives restart. Reopening after restart
-rebuilds from game state rather than replaying stale proposals.
+Snapshots/proposals are ephemeral; policy and explicit execution approvals survive
+restart. Reopening rebuilds from game state rather than replaying stale proposals.
 
 ## Known limits of this milestone
 
@@ -196,7 +288,8 @@ rebuilds from game state rather than replaying stale proposals.
   rewards are displayed/recognized but are not assumed transferable now.
 - Existing task IDs/priorities are shown and related work suppresses duplicates,
   without changing queues. Quantified future production commitments, complete
-  reservations and persistent goal/task ownership tracking remain future work.
+  reservations for every consumer remain future work. Approved slices persist their
+  own goal/task ownership and action-budget records.
 - Daily candidates use coarse stock/bracket preferences, not an optimal time or
   combat-safe sourcing calculation. Their independent bills can compete for stock.
 - An exhausted recipe source/cycle is blocked, not automatically bought/deleted.
@@ -208,9 +301,10 @@ rebuilds from game state rather than replaying stale proposals.
 
 1. Review the refined dry run against the deployed account. Calibrate decisions
    and aggregate campaign demand where the review reveals gaps.
-2. Add persistent campaign goal/task linkage, compound account-stock/objective stop
-   conditions, reservations for all consumers and bounded no-progress recovery.
-3. Build a tested executable 1→10 vertical slice that also resumes mid-season.
+2. Extend the bounded execution slice with validated conditional items/routes,
+   safe specialist training, coordinated helpers and a complete material ledger.
+3. Expand from individual approvals to a tested multi-goal progression policy that
+   works for fresh accounts and resumes mid-season without increasing authority silently.
 4. Add useful gear/XP routes, cook/alchemist supply demand and approved shared spending.
 5. Add demand-aware active-event reconciliation, safe dynamic parties and raid quotas.
 6. Implement exact use/NPC cleanup and campaign-owned completion shutdown.
@@ -237,6 +331,10 @@ Refinement tests add stable objective identity, queue-aware duplicate suppressio
 recycle/processed-output provenance, pending stock separation, dependency-tree
 stock sharing, bounded training bills, accepted daily brackets, optional-read
 failure/cancellation, queue overflow and early deadline staleness.
+Execution tests cover paused-by-default approval, explicit resume, persisted budget
+debits, restart/ambiguous response reconciliation, official-progress stopping,
+no-progress bounds, pause/preemption without cleanup, manual task isolation,
+reservation conflicts, unsupported routes and HTTP action allowlisting with mocks.
 
 The domain/client/engine/server test command and frontend checks/build succeeded
 locally. Database-backed Testcontainers tests were skipped because no Docker

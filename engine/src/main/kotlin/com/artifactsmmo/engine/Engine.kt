@@ -27,6 +27,10 @@ import com.artifactsmmo.engine.config.ConfigStore
 import com.artifactsmmo.engine.config.TypedConfigs
 import com.artifactsmmo.engine.progression.ProgressionService
 import com.artifactsmmo.engine.progression.ProgressionSnapshotReader
+import com.artifactsmmo.engine.progression.CampaignController
+import com.artifactsmmo.engine.progression.CampaignExecutor
+import com.artifactsmmo.engine.progression.SafeCampaignOps
+import com.artifactsmmo.engine.progression.CampaignBankGuard
 import com.artifactsmmo.engine.queue.TaskQueue
 import com.artifactsmmo.engine.realtime.EventTaskProducer
 import com.artifactsmmo.engine.realtime.LegacyEventPlanner
@@ -79,16 +83,18 @@ class Engine(
     val bankState = BankState(client, scope, logger)
     val helper = ActionHelper(client, contentCache, bankState)
     /** Opt-in, on-demand dry run. Not a producer and never starts workers or game actions. */
-    val progression by lazy {
-        val reader = ProgressionSnapshotReader(client, bankState, settings, {
+    private val progressionReader by lazy {
+        ProgressionSnapshotReader(client, bankState, settings, {
             if (::pool.isInitialized) pool.statuses.mapValues { it.value.value } else emptyMap()
         }, taskPriority = { id -> queue.get(id)?.priority }, readTasks = {
             queue.list(com.artifactsmmo.domain.queue.TaskFilter(
                 statuses = com.artifactsmmo.domain.queue.TaskStatus.entries.filterNot { it.isTerminal }.toSet(),
                 limit = ProgressionSnapshotReader.MAX_QUEUE_ROWS + 1))
-        })
-        ProgressionService(configs, reader::capture)
+        }, readCampaigns = { configs.campaignExecution().runs })
     }
+    val progression by lazy { ProgressionService(configs, progressionReader::capture) }
+    val campaign by lazy { CampaignController(configs, queue, progressionReader::captureForExecution) }
+    private val campaignExecutor by lazy { CampaignExecutor(campaign, SafeCampaignOps(client, helper, configs, progressionReader::captureForExecution)) }
     private val fighting = FightingExecutor(helper)
     val gearOptimizer get() = fighting.gearOptimizer
     val coop = CoopOptimizer(helper, fighting.gearOptimizer, client)
@@ -225,6 +231,9 @@ class Engine(
 
     @OptIn(kotlin.time.ExperimentalTime::class)
     suspend fun start() {
+        // Every engine consumer uses this shared BankService. Protect short-lived campaign
+        // withdrawal claims even from legacy consumers that don't plan around reservations.
+        client.bank.beforeWithdrawItems = CampaignBankGuard(client, bankState.reservations)::check
         val achievements = runCatching {
             client.account.getCompletedAchievementCodes(client.account.getMyDetails().username)
         }.getOrDefault(emptySet())
@@ -261,7 +270,10 @@ class Engine(
         val view = ApiCharacterView(helper)
         pool = WorkerPool(queue, characters.map { name ->
             CharacterWorker(
-                character = name, queue = queue, executors = registry, view = view, settings = settings,
+                character = name, queue = queue, executors = com.artifactsmmo.engine.worker.ExecutorRegistry { spec ->
+                    if (spec is com.artifactsmmo.domain.task.TaskSpec.CampaignRun) campaignExecutor else registry.forSpec(spec)
+                }, view = view, settings = settings,
+                taskAllowed = { campaign.allowed(it) },
                 awaitCooldown = { client.cooldowns.awaitReady(it) }, control = control,
                 log = { c, m -> logger.log(c, m) },
                 onTaskEnd = { t ->

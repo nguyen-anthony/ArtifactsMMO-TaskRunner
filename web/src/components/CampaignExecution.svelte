@@ -1,0 +1,82 @@
+<script lang="ts">
+  import { api } from '../lib/api'
+  import type { CampaignExecutionState, ProgressionState } from '../lib/types'
+  let { preview }: { preview: ProgressionState | null } = $props()
+  let execution = $state<CampaignExecutionState | null>(null)
+  let goalId = $state('')
+  let character = $state('')
+  let units = $state(1)
+  let budget = $state(100)
+  let acknowledge = $state(false)
+  let busy = $state(false)
+  let error = $state('')
+  const choices = $derived((preview?.plan?.goals ?? []).filter((g) => ['gathering', 'crafting'].includes(g.type)
+    && (g.remaining ?? 0) > 0 && !g.existingTaskIds.length))
+  const current = $derived(execution?.runs.find((r) => r.status === 'RUNNING' || r.status === 'PAUSED'))
+  const date = (n: number) => new Date(n).toLocaleString()
+
+  async function refresh() {
+    try { execution = await api.campaignExecution(); error = '' } catch (e: any) { error = e.message }
+  }
+  refresh()
+  async function approve() {
+    if (!preview?.plan) return
+    busy = true; error = ''
+    try {
+      execution = await api.approveCampaign({ goalId, character, previewCapturedAtMillis: preview.plan.computedAtMillis,
+        progressUnits: Number(units), maxActions: Number(budget), acknowledgeExecution: acknowledge })
+      acknowledge = false
+    } catch (e: any) { error = e.message } finally { busy = false }
+  }
+  async function control(id: string, operation: 'resume' | 'pause' | 'stop') {
+    busy = true; error = ''
+    try { execution = await api.controlCampaign(id, operation) }
+    catch (e: any) { error = e.message } finally { busy = false }
+  }
+</script>
+
+<section class="card">
+  <h3>Bounded campaign execution · opt-in</h3>
+  <p>Previewing is read-only. This separate control can create <strong>one paused campaign task</strong>. Only <strong>Resume</strong> authorizes real game actions.</p>
+  <p class="muted">The selected character handles the entire slice. Only ordinary gathering, unlocked recipes, walking-only routes, and related bank transfers are supported. No purchases, paid travel, gear changes, combat, events, offerings, recycling or deletion. Manual/event/raid work retains its existing priority.</p>
+  {#if error}<p class="bad" role="alert">{error}</p>{/if}
+  <button disabled={busy} onclick={refresh}>Refresh execution status</button>
+  {#if !current}
+    <div class="row">
+      <label>Reviewed objective
+        <select bind:value={goalId}><option value="">Choose a goal</option>{#each choices as g}<option value={g.id}>{g.achievementName} · {g.type} {g.target}</option>{/each}</select>
+      </label>
+      <label>Character
+        <select bind:value={character}><option value="">Choose a character</option>{#each preview?.plan?.characters ?? [] as c}<option value={c.name}>{c.name}</option>{/each}</select>
+      </label>
+      <label>Progress units (1–25)<input type="number" min="1" max="25" bind:value={units} /></label>
+      <label>All action attempts (1–200)<input type="number" min="1" max="200" bind:value={budget} /></label>
+    </div>
+    <p class="muted">Refresh and review a preview less than two minutes old before approving. Moves and transfers also consume the action budget. Each craft produces its recipe yield, which may exceed the remaining slice units. Approval expires after six hours. Three consecutive attempts without observable progress stop the slice.</p>
+    <label><input type="checkbox" bind:checked={acknowledge} /> I reviewed this goal and character and authorize creating a paused, bounded task. I understand Resume will perform game actions.</label>
+    <p><button disabled={busy || !acknowledge || !goalId || !character || !preview?.config.enabled || preview.stale} onclick={approve}>Approve paused slice</button></p>
+  {/if}
+  {#each [...(execution?.runs ?? [])].reverse() as run (run.id)}
+    <article>
+      <strong>{run.character} · {run.objectiveType} {run.target} · {run.status.toLowerCase()}</strong>
+      <p>{run.message}</p>
+      <p class="muted">Official progress last read: {run.lastProgress ?? run.baselineProgress} → slice target {run.targetProgress}. Attempts {run.actionAttempts}/{run.maxActions} · task {run.taskId ? `#${run.taskId}` : 'not linked (stop and reapprove)'} · expires {date(run.expiresAtMillis)}</p>
+      {#if run.status === 'PAUSED' || run.status === 'RUNNING'}
+        <div class="row">
+          {#if run.status === 'PAUSED'}<button disabled={busy} onclick={() => control(run.id, 'resume')}>Resume real execution</button>
+          {:else}<button disabled={busy} onclick={() => control(run.id, 'pause')}>Pause campaign</button>{/if}
+          <button disabled={busy} onclick={() => control(run.id, 'stop')}>Stop this slice</button>
+        </div>
+        <p class="muted">Pause takes effect before the next action authorization; an in-flight authorized action may finish. Paused work releases the character to other tasks. Running approvals resume after restart with their remaining durable budget. Stopping never cancels manual tasks.</p>
+      {/if}
+    </article>
+  {/each}
+</section>
+
+<style>
+  .row { display: flex; flex-wrap: wrap; gap: 12px; margin: 14px 0; align-items: end; }
+  .row label { display: flex; flex-direction: column; gap: 5px; }
+  select { max-width: 430px; }
+  input[type='number'] { width: 100px; }
+  article { border-top: 1px solid var(--border); padding: 14px 0; }
+</style>

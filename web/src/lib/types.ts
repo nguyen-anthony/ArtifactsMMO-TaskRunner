@@ -27,6 +27,7 @@ export interface EventMap { x: number; y: number; layer: string }
 export type DropStrategy = 'COOK_AND_USE' | 'COOK_AND_BANK' | 'BANK_RAW'
 
 export type TaskSpec =
+  | { kind: 'campaign_run'; runId: string }
   | { kind: 'gather'; skill: string; resourceCode: string; resourceName?: string; targetItemCode?: string; cookBeforeDeposit?: boolean; gearFocus?: GearFocus }
   | { kind: 'fight'; monsterCode: string; monsterName?: string; equip?: EquipPlan[]; utilities?: UtilityPlan[]; loadoutOptimized?: boolean; defaultDropStrategy?: DropStrategy }
   | { kind: 'craft'; skill: string; itemCode: string; itemName?: string; mode: 'RECYCLE' | 'BANK'; targetQuantity?: number }
@@ -192,6 +193,19 @@ export interface ProgressionState {
   config: ProgressionConfig; plan?: ProgressionPlan | null; lastAttemptAtMillis?: number | null
   lastError?: string | null; stale: boolean; refreshAfterMillis?: number | null
 }
+export type CampaignStatus = 'PAUSED' | 'RUNNING' | 'COMPLETED' | 'FAILED'
+export interface CampaignStartRequest {
+  goalId: string; character: string; previewCapturedAtMillis: number; progressUnits: number; maxActions: number; acknowledgeExecution: boolean
+}
+export interface CampaignRun {
+  id: string; goalId: string; season: number; gameVersion: string; achievement: string; objectiveType: string; target: string
+  objectiveTotal: number; baselineProgress: number; targetProgress: number; character: string; maxActions: number
+  allowedItems: string[]; allowedResources: string[]; createdAtMillis: number; expiresAtMillis: number; status: CampaignStatus
+  taskId?: number | null; actionAttempts: number; noProgressObservations: number; lastObservation?: string | null
+  pendingAction: boolean; reservedItems: Record<string, number>; lastProgress?: number | null; message: string
+  rootYield: number; rootCraftAttempts: number
+}
+export interface CampaignExecutionState { runs: CampaignRun[] }
 export interface RateWindow { limit: number; windowMillis: number; used: number }
 
 export interface Catalog {
