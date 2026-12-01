@@ -26,7 +26,7 @@ internal class ProgressionWorkContext(private val snapshot: ProgressionSnapshot)
 
     fun matching(r: ProgressionRecommendation): List<Long> = work.filter { (row, spec) ->
         when (spec) {
-            is TaskSpec.CampaignRun -> snapshot.campaignRuns.any { run -> run.id == spec.runId && run.taskId == row.id &&
+            is TaskSpec.CampaignRun -> snapshot.campaignRuns.any { run -> run.id == spec.runId && (run.taskId == row.id || run.helpers.any { it.id == spec.helperId && it.taskId == row.id }) &&
                 (r.code == run.target || r.code in run.allowedResources || r.code in run.allowedItems) }
             is TaskSpec.Craft -> when (r.action) {
                 "craft" -> spec.itemCode == r.code && (r.requiresActionCredit || spec.mode == CraftMode.BANK)

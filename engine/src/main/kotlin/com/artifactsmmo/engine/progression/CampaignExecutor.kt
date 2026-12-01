@@ -32,6 +32,8 @@ interface CampaignOps {
     suspend fun perform(run: CampaignRun, action: CampaignAction)
     fun release(taskId: Long)
     fun afterStep(taskId: Long) = release(taskId)
+    suspend fun inspectHelper(run: CampaignRun, helper: com.artifactsmmo.domain.progression.CampaignHelper, taskId: Long): CampaignHelperInspection =
+        error("Helper inspection is not supported by this adapter")
 }
 
 class CampaignExecutor(private val controller: CampaignController, private val ops: CampaignOps) : TaskExecutor {

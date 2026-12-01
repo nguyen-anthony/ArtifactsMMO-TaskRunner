@@ -79,8 +79,18 @@ class BankReservations(
     /** [character] withdrew [items]: shrink its claims (oldest first). */
     @Synchronized
     fun consume(character: String, items: Map<String, Int>) {
+        consumeClaims(character, items, managed = false)
+    }
+
+    /** Confirmed HTTP success, under the shared bank-withdraw mutex. Never called by log replay. */
+    @Synchronized
+    fun consumeManaged(character: String, items: Map<String, Int>) {
+        consumeClaims(character, items, managed = true)
+    }
+
+    private fun consumeClaims(character: String, items: Map<String, Int>, managed: Boolean) {
         val remaining = items.toMutableMap()
-        for (claim in claims.values.filter { !it.managed && character in it.characters }.toList()) {
+        for (claim in claims.values.filter { it.managed == managed && character in it.characters }.toList()) {
             val left = claim.items.toMutableMap()
             for ((code, want) in remaining) {
                 val have = left[code] ?: continue

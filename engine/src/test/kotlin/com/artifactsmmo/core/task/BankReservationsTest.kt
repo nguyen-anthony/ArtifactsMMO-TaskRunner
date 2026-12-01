@@ -64,6 +64,10 @@ class BankReservationsTest {
         r.consume("alice", mapOf("potion" to 5))
         now = 10_000
         assertEquals(mapOf("potion" to 10), r.all().single().items)
+        r.consumeManaged("alice", mapOf("potion" to 4))
+        assertEquals(mapOf("potion" to 6), r.all().single().items)
+        r.consume("alice", mapOf("potion" to 4)) // late/duplicate log does not consume twice
+        assertEquals(mapOf("potion" to 6), r.all().single().items)
         assertEquals(mapOf("potion" to 3), r.reserve("campaign:bill:1", setOf("alice"), mapOf("potion" to 3), bank, managed = true))
         r.release("campaign:bill:1")
         assertEquals(bank, r.available(emptySet(), bank))

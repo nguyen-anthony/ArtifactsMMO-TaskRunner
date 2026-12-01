@@ -16,6 +16,35 @@ data class CampaignStartRequest(
     val acknowledgeExecution: Boolean = false,
     val trainingRecipeCode: String? = null,
     val maxTrainingCrafts: Int = 0,
+    val helpers: List<CampaignHelperRequest> = emptyList(),
+)
+
+@Serializable
+data class CampaignHelperRequest(val character: String, val itemCode: String, val quantity: Int, val maxActions: Int = 50)
+
+@Serializable
+enum class CampaignHelperStatus { PENDING, DELIVERED }
+
+/** A write-ahead deposit receipt. Uncertain receipts require fresh inventory AND bank evidence. */
+@Serializable
+data class CampaignDelivery(val quantity: Int, val inventoryBefore: Int, val bankBefore: Int, val attempt: Int)
+
+@Serializable
+data class CampaignHelper(
+    val id: String, val character: String, val itemCode: String, val quantity: Int, val maxActions: Int,
+    val allowedItems: Set<String>, val allowedResources: Set<String>,
+    val taskId: Long? = null,
+    val status: CampaignHelperStatus = CampaignHelperStatus.PENDING,
+    val deliveredUnits: Int = 0,
+    val baselineInventory: Int? = null,
+    val actionAttempts: Int = 0,
+    val craftAttempts: Int = 0,
+    val pendingAction: Boolean = false,
+    val pendingDelivery: CampaignDelivery? = null,
+    val lastObservation: String? = null,
+    val noProgressObservations: Int = 0,
+    val materialCommitments: Map<String, Int> = emptyMap(),
+    val materialShortages: Map<String, Int> = emptyMap(),
 )
 
 /** Fixed authority for one skill unlock, not an open-ended leveling policy. */
@@ -34,7 +63,7 @@ data class CampaignTraining(
 )
 
 @Serializable
-enum class CampaignPhase { SOURCING, TRAINING, OBJECTIVE, VERIFYING }
+enum class CampaignPhase { WAITING_HELPERS, SOURCING, TRAINING, OBJECTIVE, VERIFYING }
 
 /** Frozen recipe contract; changes require a new approval even within a game patch. */
 @Serializable
@@ -76,6 +105,7 @@ data class CampaignRun(
     /** Remaining bank-backed bill, not promised output. Inactive work retains intent only. */
     val materialCommitments: Map<String, Int> = emptyMap(),
     val materialShortages: Map<String, Int> = emptyMap(),
+    val helpers: List<CampaignHelper> = emptyList(),
 )
 
 @Serializable

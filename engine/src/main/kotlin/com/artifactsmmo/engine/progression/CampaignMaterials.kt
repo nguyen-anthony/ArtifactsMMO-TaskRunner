@@ -31,7 +31,8 @@ internal object CampaignMaterials {
             if (fromBank > 0) held[code] = Math.addExact(held[code] ?: 0, fromBank)
             need -= fromBank
             if (need == 0) return
-            val recipe = run.recipes[code]
+            // A helper's promised output is a leaf dependency, NEVER usable game stock.
+            val recipe = run.recipes[code]?.takeUnless { run.helpers.any { h -> h.itemCode == code } }
             if (recipe == null) {
                 missing[code] = Math.addExact(missing[code] ?: 0, need)
                 require(missing.getValue(code) <= MAX_UNITS) { "Material shortage exceeds safe bounds" }

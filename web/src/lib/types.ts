@@ -27,7 +27,7 @@ export interface EventMap { x: number; y: number; layer: string }
 export type DropStrategy = 'COOK_AND_USE' | 'COOK_AND_BANK' | 'BANK_RAW'
 
 export type TaskSpec =
-  | { kind: 'campaign_run'; runId: string }
+  | { kind: 'campaign_run'; runId: string; helperId?: string | null }
   | { kind: 'gather'; skill: string; resourceCode: string; resourceName?: string; targetItemCode?: string; cookBeforeDeposit?: boolean; gearFocus?: GearFocus }
   | { kind: 'fight'; monsterCode: string; monsterName?: string; equip?: EquipPlan[]; utilities?: UtilityPlan[]; loadoutOptimized?: boolean; defaultDropStrategy?: DropStrategy }
   | { kind: 'craft'; skill: string; itemCode: string; itemName?: string; mode: 'RECYCLE' | 'BANK'; targetQuantity?: number }
@@ -197,12 +197,21 @@ export type CampaignStatus = 'PAUSED' | 'RUNNING' | 'COMPLETED' | 'FAILED'
 export interface CampaignStartRequest {
   goalId: string; character: string; previewCapturedAtMillis: number; progressUnits: number; maxActions: number; acknowledgeExecution: boolean
   trainingRecipeCode?: string | null; maxTrainingCrafts?: number
+  helpers?: CampaignHelperRequest[]
+}
+export interface CampaignHelperRequest { character: string; itemCode: string; quantity: number; maxActions: number }
+export interface CampaignDelivery { quantity: number; inventoryBefore: number; bankBefore: number; attempt: number }
+export interface CampaignHelper extends CampaignHelperRequest {
+  id: string; allowedItems: string[]; allowedResources: string[]; taskId?: number | null; status: 'PENDING' | 'DELIVERED'
+  deliveredUnits: number; baselineInventory?: number | null; actionAttempts: number; craftAttempts: number; pendingAction: boolean
+  pendingDelivery?: CampaignDelivery | null; lastObservation?: string | null; noProgressObservations: number
+  materialCommitments: Record<string, number>; materialShortages: Record<string, number>
 }
 export interface CampaignTraining {
   recipeCode: string; skill: string; baselineLevel: number; targetLevel: number; maxCrafts: number; craftAttempts: number
   lastLevel?: number | null; lastXp?: number | null; pendingCraft: boolean; noXpObservations: number
 }
-export type CampaignPhase = 'SOURCING' | 'TRAINING' | 'OBJECTIVE' | 'VERIFYING'
+export type CampaignPhase = 'WAITING_HELPERS' | 'SOURCING' | 'TRAINING' | 'OBJECTIVE' | 'VERIFYING'
 export interface CampaignRecipe { skill: string; level: number; yield: number; ingredients: Record<string, number> }
 export interface CampaignRun {
   id: string; goalId: string; season: number; gameVersion: string; achievement: string; objectiveType: string; target: string
@@ -213,6 +222,7 @@ export interface CampaignRun {
   rootYield: number; rootCraftAttempts: number
   training?: CampaignTraining | null; phase: CampaignPhase; recipes: Record<string, CampaignRecipe>
   materialCommitments: Record<string, number>; materialShortages: Record<string, number>
+  helpers: CampaignHelper[]
 }
 export interface CampaignExecutionState { runs: CampaignRun[] }
 export interface RateWindow { limit: number; windowMillis: number; used: number }

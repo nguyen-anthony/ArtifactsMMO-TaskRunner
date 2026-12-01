@@ -1,6 +1,6 @@
 # Achievement progression campaign
 
-## Implemented milestones: dry-run planning, queue-aware refinement, bounded execution and specialist training
+## Implemented milestones: dry-run planning, bounded execution, specialist training and coordinated helpers
 
 Branch: `feature/achievement-progression`, based on `redesign-queue-infrastructure`.
 
@@ -78,8 +78,9 @@ queue work, accept offerings, claim items, or spend gold/currency.
 ### Bounded execution slice (disabled until separately approved and resumed)
 
 The **Bounded campaign execution** section can execute one reviewed gathering or
-crafting objective slice, using one explicitly selected character for the whole
-chain. It is not a switch for autonomous seasonal completion.
+crafting objective slice. An explicitly selected specialist owns training and the
+achievement action; crafting slices may also approve up to two fixed material-helper
+jobs. It is not a switch for autonomous seasonal completion.
 
 1. Rebuild/redeploy server and web; review a preview less than two minutes old.
 2. Select an incomplete gathering/crafting objective and its character. Start with
@@ -88,13 +89,67 @@ chain. It is not a switch for autonomous seasonal completion.
 3. If the objective recipe is locked, separately enable **bounded specialist
    training**, enter a reviewed training recipe code (the preview's `train_craft`
    proposal is suggested), and set its craft-attempt cap. Otherwise leave training off.
-4. Check the acknowledgement and **Approve paused slice**. This creates one durable
-   system task at priority 25, but it cannot run while paused.
-5. Inspect the approval/task link, training recipe/skill target and remaining material
-   bill, then explicitly **Resume real execution**.
-6. Use **Refresh execution status** to inspect actual official progress/budget.
+4. Optionally add up to two helpers for a crafting slice. Select distinct characters,
+   distinct missing material codes, exact delivery quotas (1–100 units) and individual
+   action caps. Quotas must match the missing inputs for the approved maximum batch;
+   the server rejects an incorrect quota with the required quantity. Reduce the
+   batch/training cap if that material demand exceeds 100 units.
+5. Check the acknowledgement and **Approve paused slice**. This creates one durable
+   objective task and the explicitly requested helper tasks at priority 25. None can
+   run while paused or before all task links are saved.
+6. Inspect every task link, character, quota, training recipe/skill target and material
+   bill, then explicitly **Resume real execution** for this whole bounded crew.
+7. Use **Refresh execution status** to inspect actual official progress/budget.
    Pause frees the character for other work. Stop cancels only this approval's
-   linked task. No other tasks or producer settings are changed.
+   linked objective/helper tasks. No manual tasks or producer settings are changed.
+
+### Coordinated material helpers
+
+- Helpers are optional, explicitly named and independently qualified. They may
+  gather ordinary resources or perform unlocked non-equipment crafts (including
+  cooking, alchemy and basic refining). Equipment crafts remain with the configured
+  specialist. Helper training, automatic reassignment, helper-to-helper material
+  chains, duplicate output codes and multiple simultaneous objectives are not supported.
+- A helper has one immutable output quota, a per-helper action cap, a durable task
+  link, production/deposit counters and a bounded material bill. Every helper move,
+  gather, craft, withdrawal and deposit also debits the **same 1–200 action budget**
+  as the specialist. Caps are not multiplied by the number of characters. Debits
+  are serialized under the approval controller's mutex before requests are sent.
+- The specialist is not claimable while any helper is pending, leaving its worker
+  free for other work. Helpers may run concurrently, but their prospective outputs
+  never enter usable stock. Parent and helper input bills allocate existing bank
+  stock once; each character sees its own reservation, not the other helpers' claims.
+- Helpers deposit only their assigned output, in bounded partial deliveries. The
+  output present at their first observation is a protected baseline: it is not
+  simply withdrawn from the bank or donated as if newly produced. Ordinary recipe
+  inputs already in inventory may fund the explicitly approved material job.
+  Surplus from a final recipe yield can remain in helper inventory; no cleanup,
+  recycling, deletion or post-quota production follows.
+- Each deposit has a durable write-ahead receipt (quantity, attempt token, inventory
+  and bank preimage). A successful response confirms it once. After a lost response
+  or restart, both the expected inventory reduction and sufficient bank increase
+  must be observed before confirming the receipt. Ambiguous/conflicting evidence
+  stops the entire slice for review; the deposit is not blindly repeated.
+- Once all deliveries are confirmed, the specialist captures **actual current bank
+  stock** before training/crafting. If supplied materials have disappeared, it stops
+  rather than replacing a completed helper job, buying inputs or duplicating that
+  helper's sourcing. Deliveries are never achievement credit: only the official
+  objective progress terminates the campaign successfully.
+- Pause disables all unissued crew actions and releases live claims; one already
+  authorized action per character can still finish. Normal manual/event/raid
+  preemption checkpoints the same helper row without cleanup. Resume/restart keeps
+  task identity, quotas, receipts and remaining shared budget. Inventory/material
+  bills are reconciled afresh; known queued competing work stops the slice instead
+  of cancelling manual work.
+- A failed/exhausted helper or an unexpectedly cancelled/ended child fails the slice;
+  siblings and parent receive no further action authorization. Stop cancels only
+  exactly linked campaign-owned rows. There is no automatic child-task regeneration.
+  An enqueue/linking crash leaves paused, non-executable orphan rows; inspect/cancel
+  those specific queue rows before approving new work. Never use a broad queue reset.
+- Bank reads/deposits are not transactional with external clients or unrelated game
+  actions. Receipt reconciliation may conservatively stop if another consumer moved
+  the delivery. Avoid manually rearranging approved output stacks during a helper
+  job: the baseline is inventory accounting, not an external provenance tracker.
 
 Execution restrictions:
 
@@ -104,7 +159,7 @@ Execution restrictions:
   fixed, already-unlocked recipe, at most ten levels and 1–100 training craft
   attempts. The training cap cannot exceed the overall action budget. Equipment
   skills still require the configured equipment crafter. Other intermediate skills
-  and gathering levels must already qualify; dynamic helpers, conditional items and
+  and gathering levels must already qualify; dynamic helper selection, conditional items and
   routes requiring transitions/potions are deferred.
 - Only standard, unconditioned destinations reachable on foot are allowed.
   There is no teleport, transition, NPC/GE, gold transfer, gear upgrade/equip,
@@ -155,6 +210,9 @@ migration is needed. The ordinary task API and generic config writes reject
 campaign task creation/approval editing. Only the dedicated authenticated API can
 create an approval, and task execution verifies its exact task ID, character,
 source, priority, dedupe key and run ID.
+Helper rows use the same `campaign_run` type, with an additional `helperId` in the
+spec and an exact helper-specific dedupe key. Old specs/approvals default to no
+helper authority. The ordinary task API also rejects forged helper specs.
 
 Approval is saved paused **before** queue insertion/linking. If a process fails
 between those writes, an orphan remains paused and cannot execute: stop it and
@@ -184,6 +242,10 @@ A lost/partial response cannot resurrect consumed stock. A startup read failure 
 season/version change fails only that slice for review, not unrelated workers.
 Owner-managed bill claims are replaced by fresh reconciliation rather than expired
 by the legacy TTL or consumed by delayed/duplicate WebSocket withdrawal messages.
+Confirmed HTTP withdrawals now consume their managed live claim **inside the
+shared bank-withdraw mutex**, before another helper checks its allocation. A late
+WebSocket log cannot consume that claim a second time. Restart re-plans remaining
+crew bills from actual inventory/bank stock, not a stale pre-withdrawal claim.
 They still expire with the six-hour approval if the worker never runs again.
 Newly queued restock, GE and toolkit work use reservation-aware bank availability;
 known competing work stops the campaign rather than cancelling user work.
@@ -280,6 +342,8 @@ Sources: [live API](https://api.artifactsmmo.com/),
   objective-aware execution with no unrestricted legacy crafting/navigation fallback.
 - `CampaignMaterials.kt` / `CampaignCommitments.kt`: bounded recursive batch bills,
   persistent commitment intent and lifecycle-managed live claims.
+- `CampaignHelperPlanning.kt` / `CampaignHelperExecutor.kt` / `SafeCampaignHelperOps.kt`:
+  explicit helper validation, shared-budget execution and bounded stock handoffs.
 - `CampaignBankGuard.kt`: shared withdrawal-boundary enforcement for campaign claims.
 - `ProgressionService.kt`: on-demand cache, failed-refresh handling and policy
   persistence through existing `config_entries` (`progression/default`). No
@@ -353,7 +417,7 @@ restart. Reopening rebuilds from game state rather than replaying stale proposal
 1. Review the refined dry run against the deployed account. Calibrate decisions
    and aggregate campaign demand where the review reveals gaps.
 2. Extend bounded specialist training to approved recipe ladders/multiple prerequisite
-   skills, validated conditional routes, and coordinated helpers. Campaign bills are
+   skills and validated conditional routes. Explicit material helpers and crew bills are
    now persistent; fully transactional ownership for every legacy consumer remains future work.
 3. Expand from individual approvals to a tested multi-goal progression policy that
    works for fresh accounts and resumes mid-season without increasing authority silently.
@@ -393,6 +457,11 @@ unknown XP/invalid training rejection, lost final training responses, craft/no-X
 caps, worker preemption with durable counters, and cross-character priority yielding.
 Material tests cover shared inputs/yields, bounded quantities, JSON compatibility,
 active claims/restoration/release/expiry, late-log safety and serialized surplus checks.
+Helper tests run two concurrent suppliers and one specialist through the complete
+material → training → achievement chain with mocked HTTP. They cover shared inputs,
+partial/lost/conflicting deliveries, starting-inventory protection, shared action caps,
+manual preemption/checkpoints, cancellation, forged ownership, invalid qualifications,
+enqueue/link crashes, no regeneration, API auth/defaults and preserved manual tasks.
 
 The domain/client/engine/server test command and frontend checks/build succeeded
 locally. Database-backed Testcontainers tests were skipped because no Docker

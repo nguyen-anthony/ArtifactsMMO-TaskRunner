@@ -17,7 +17,7 @@ import kotlinx.serialization.json.jsonObject
 sealed class TaskSpec {
     /** Dedicated guarded executor; never mapped to unrestricted legacy crafting/gathering. */
     @Serializable @SerialName("campaign_run")
-    data class CampaignRun(val runId: String) : TaskSpec()
+    data class CampaignRun(val runId: String, val helperId: String? = null) : TaskSpec()
     /** The `type` column value (same as the serial name). */
     val typeName: String get() = TYPE_NAMES.getValue(this::class.simpleName!!)
 

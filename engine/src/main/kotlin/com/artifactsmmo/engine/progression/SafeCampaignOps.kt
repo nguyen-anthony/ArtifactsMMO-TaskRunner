@@ -18,6 +18,8 @@ class SafeCampaignOps(
     private val capture: suspend () -> ProgressionSnapshot,
     private val clock: () -> Long = System::currentTimeMillis,
 ) : CampaignOps {
+    override suspend fun inspectHelper(run: CampaignRun, helper: com.artifactsmmo.domain.progression.CampaignHelper, taskId: Long) =
+        SafeCampaignHelperOps(client, this, this.helper, configs, capture, clock).inspect(run, helper, taskId)
 
     override suspend fun inspect(run: CampaignRun, taskId: Long): CampaignInspection {
         afterStep(taskId)
@@ -66,10 +68,12 @@ class SafeCampaignOps(
         if (training != null && level!! < maxOf(training.baselineLevel, training.lastLevel ?: training.baselineLevel))
             return result(blocker = "Specialist level regressed; review approval")
         require(s.queueCoverageComplete) { "Queue coverage incomplete" }
-        val other = s.copy(queuedTasks = s.queuedTasks.filter { it.id != taskId })
+        val crewTasks = run.helpers.mapNotNull { it.taskId }.toSet() + taskId
+        val other = s.copy(queuedTasks = s.queuedTasks.filter { it.id !in crewTasks })
         val work = ProgressionWorkContext(other)
         require(work.understood) { "Unreadable queued work" }
-        val conflict = work.summaries.any { it.type == "campaign_run" } || run.allowedItems.any { work.consuming(it).isNotEmpty() || work.producing(it).isNotEmpty() }
+        val crewItems = run.allowedItems + run.helpers.flatMap { it.allowedItems }
+        val conflict = work.summaries.any { it.type == "campaign_run" } || crewItems.any { work.consuming(it).isNotEmpty() || work.producing(it).isNotEmpty() }
         require(!conflict) { "Related production or competing material consumer exists; review instead of duplicating it" }
         fun stock(code: String) = (usableBank[code] ?: 0) + (inventory[code] ?: 0)
         val items = s.items.associateBy { it.code }
@@ -85,9 +89,9 @@ class SafeCampaignOps(
                 (skill !in setOf("weaponcrafting", "gearcrafting", "jewelrycrafting") || config.equipmentCrafter == run.character)
         }
         val world = object : AcquisitionWorld {
-            override suspend fun item(code: String): Item? = items[code]?.takeIf { craftAllowed(it) }
+            override suspend fun item(code: String): Item? = items[code]?.takeIf { craftAllowed(it) && run.helpers.none { h -> h.itemCode == code } }
             override suspend fun resourcesDropping(code: String): List<Resource> = s.resources.filter { r ->
-                r.code in run.allowedResources && r.drops.any { it.code == code } && s.events.none { it.content.code == r.code }
+                run.helpers.none { it.itemCode == code } && r.code in run.allowedResources && r.drops.any { it.code == code } && s.events.none { it.content.code == r.code }
             }
             override suspend fun monstersDropping(code: String): List<Monster> = emptyList()
             override fun skillLevel(skill: String) = CharacterUtils.getSkillLevel(char, skill) ?: 0
@@ -210,7 +214,7 @@ class SafeCampaignOps(
         helper.bankState.release(CampaignCommitments.owner(taskId))
     }
 
-    private fun walkingTarget(char: Character, type: String, code: String? = null): MapInfo? {
+    internal fun walkingTarget(char: Character, type: String, code: String? = null): MapInfo? {
         val graph = helper.contentCache.regionGraph ?: return null
         val from = TilePos(char.x, char.y, char.layer)
         return graph.walkDistances(from).entries.mapNotNull { (pos, distance) ->
@@ -225,7 +229,7 @@ class SafeCampaignOps(
                 tile.interactions.content?.let { it.type == type && (code == null || it.code == code) } == true
         } == true
 
-    private fun atOrMove(char: Character, tile: MapInfo, action: CampaignAction) =
+    internal fun atOrMove(char: Character, tile: MapInfo, action: CampaignAction) =
         if (char.x == tile.x && char.y == tile.y && char.layer == tile.layer) action
         else CampaignAction("move", x = tile.x, y = tile.y, layer = tile.layer)
 }

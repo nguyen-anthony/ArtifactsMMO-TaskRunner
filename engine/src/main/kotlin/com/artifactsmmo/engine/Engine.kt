@@ -32,6 +32,7 @@ import com.artifactsmmo.engine.progression.CampaignExecutor
 import com.artifactsmmo.engine.progression.SafeCampaignOps
 import com.artifactsmmo.engine.progression.CampaignBankGuard
 import com.artifactsmmo.engine.progression.CampaignCommitments
+import com.artifactsmmo.engine.progression.CampaignHelperExecutor
 import com.artifactsmmo.engine.queue.TaskQueue
 import com.artifactsmmo.engine.realtime.EventTaskProducer
 import com.artifactsmmo.engine.realtime.LegacyEventPlanner
@@ -96,8 +97,10 @@ class Engine(
     val progression by lazy { ProgressionService(configs, progressionReader::capture) }
     private val campaignCommitments = CampaignCommitments(bankState.reservations)
     val campaign by lazy { CampaignController(configs, queue, progressionReader::captureForExecution,
-        commitmentsChanged = campaignCommitments::changed) }
-    private val campaignExecutor by lazy { CampaignExecutor(campaign, SafeCampaignOps(client, helper, configs, progressionReader::captureForExecution)) }
+        commitmentsChanged = campaignCommitments::changed, helperCommitmentsChanged = campaignCommitments::helperChanged) }
+    private val campaignOps by lazy { SafeCampaignOps(client, helper, configs, progressionReader::captureForExecution) }
+    private val campaignExecutor by lazy { CampaignExecutor(campaign, campaignOps) }
+    private val campaignHelperExecutor by lazy { CampaignHelperExecutor(campaign, campaignOps) }
     private val fighting = FightingExecutor(helper)
     val gearOptimizer get() = fighting.gearOptimizer
     val coop = CoopOptimizer(helper, fighting.gearOptimizer, client)
@@ -237,6 +240,8 @@ class Engine(
         // Every engine consumer uses this shared BankService. Protect live campaign
         // material/withdrawal claims even from consumers that don't plan around reservations.
         client.bank.beforeWithdrawItems = CampaignBankGuard(client, bankState.reservations, campaign::yieldMaterials)::check
+        client.bank.afterWithdrawItems = { character, items -> bankState.reservations.consumeManaged(character,
+            items.groupBy { it.code }.mapValues { (_, rows) -> rows.sumOf { it.quantity } }) }
         val achievements = runCatching {
             client.account.getCompletedAchievementCodes(client.account.getMyDetails().username)
         }.getOrDefault(emptySet())
@@ -275,7 +280,9 @@ class Engine(
         pool = WorkerPool(queue, characters.map { name ->
             CharacterWorker(
                 character = name, queue = queue, executors = com.artifactsmmo.engine.worker.ExecutorRegistry { spec ->
-                    if (spec is com.artifactsmmo.domain.task.TaskSpec.CampaignRun) campaignExecutor else registry.forSpec(spec)
+                    if (spec is com.artifactsmmo.domain.task.TaskSpec.CampaignRun) {
+                        if (spec.helperId == null) campaignExecutor else campaignHelperExecutor
+                    } else registry.forSpec(spec)
                 }, view = view, settings = settings,
                 taskAllowed = { campaign.allowed(it) },
                 awaitCooldown = { client.cooldowns.awaitReady(it) }, control = control,

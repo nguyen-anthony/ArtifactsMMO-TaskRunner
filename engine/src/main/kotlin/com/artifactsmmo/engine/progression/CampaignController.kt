@@ -18,6 +18,7 @@ class CampaignController(
     private val capture: suspend () -> ProgressionSnapshot,
     private val clock: () -> Long = System::currentTimeMillis,
     private val commitmentsChanged: (CampaignRun, Map<String, Int>?) -> Unit = { _, _ -> },
+    private val helperCommitmentsChanged: (CampaignRun, CampaignHelper, Map<String, Int>?) -> Unit = { _, _, _ -> },
 ) {
     private val mutex = Mutex()
     suspend fun state(): CampaignExecutionState = mutex.withLock {
@@ -25,14 +26,17 @@ class CampaignController(
         val reconciled = state.copy(runs = state.runs.map { run ->
             if (run.status == CampaignStatus.COMPLETED || run.status == CampaignStatus.FAILED) run else {
                 val task = run.taskId?.let { queue.get(it) }
-                if (task?.status?.isTerminal == true || clock() >= run.expiresAtMillis)
+                if ((run.taskId != null && task?.status?.isTerminal != false) || helperEnded(run) || clock() >= run.expiresAtMillis)
                     run.copy(status = CampaignStatus.FAILED, reservedItems = emptyMap(),
                         message = "Linked work ended or approval expired; official progress must be reviewed before a new slice.")
                 else run
             }
         })
         if (reconciled != state) configs.putCampaignExecution(reconciled)
-        reconciled.runs.filter { it.status != CampaignStatus.RUNNING }.forEach { commitmentsChanged(it, null) }
+        reconciled.runs.filter { it.status != CampaignStatus.RUNNING }.forEach { run ->
+            commitmentsChanged(run, null)
+            run.helpers.forEach { helperCommitmentsChanged(run, it, null) }
+        }
         reconciled
     }
 
@@ -56,6 +60,9 @@ class CampaignController(
         val allowedItems = linkedSetOf<String>()
         val allowedResources = linkedSetOf<String>()
         val items = snapshot.items.associateBy { it.code }
+        require(request.helpers.isEmpty() || goal.type == "crafting") { "Material helpers are supported for crafting objectives only" }
+        val helperTargets = request.helpers.map { it.itemCode }.toSet()
+        require(target !in helperTargets && request.trainingRecipeCode !in helperTargets) { "Helpers supply inputs, not the root achievement or training action" }
         val root = items[target]?.campaignRecipe()
         val training = request.trainingRecipeCode?.takeIf { it.isNotBlank() }?.let { code ->
             require(goal.type == "crafting" && root != null) { "Training requires a crafting objective" }
@@ -75,6 +82,7 @@ class CampaignController(
             allowedItems += code
             val item = requireNotNull(items[code]) { "Missing item definition for $code" }
             require(item.conditions.isEmpty()) { "Conditional items require separate contract review" }
+            if (code in helperTargets) return
             val craft = item.craft
             if (craft != null && craft.items.isNotEmpty()) {
                 val skill = requireNotNull(craft.skill)
@@ -96,8 +104,10 @@ class CampaignController(
         }
         validateItem(target, emptySet())
         training?.let { validateItem(it.recipeCode, emptySet()) }
+        val helpers = CampaignHelperPlanning.validate(request.helpers, snapshot, config, character.name, allowedItems, request.maxActions)
         val work = ProgressionWorkContext(snapshot)
-        require(work.understood && allowedItems.none { work.producing(it).isNotEmpty() || work.consuming(it).isNotEmpty() }) {
+        val crewItems = allowedItems + helpers.flatMap { it.allowedItems }
+        require(work.understood && crewItems.none { work.producing(it).isNotEmpty() || work.consuming(it).isNotEmpty() }) {
             "Related production or competing material consumer exists; wait for it before approving"
         }
         if (goal.type == "gathering") {
@@ -109,14 +119,26 @@ class CampaignController(
             goal.achievementCode, goal.type, target, goal.total, progress, minOf(goal.total, progress + request.progressUnits),
             character.name, request.maxActions, allowedItems, allowedResources, clock(), clock() + 6 * 60 * 60_000L,
             rootYield = (items[target]?.craft?.quantity ?: 1).coerceAtLeast(1), training = training,
-            recipes = allowedItems.mapNotNull { code -> items[code]?.campaignRecipe()?.let { code to it } }.toMap())
+            recipes = crewItems.mapNotNull { code -> items[code]?.campaignRecipe()?.let { code to it } }.toMap(),
+            helpers = helpers, phase = if (helpers.isEmpty()) CampaignPhase.SOURCING else CampaignPhase.WAITING_HELPERS)
         val floors = com.artifactsmmo.core.task.ThresholdPlanner.reserves(configs.thresholds(), configs.thresholdSettings())
         val bank = snapshot.availableBank.mapValues { (code, n) -> (n - (floors[code] ?: 0)).coerceAtLeast(0) }
         val bill = CampaignMaterials.plan(run, progress, training?.baselineLevel, character.inventory, bank)
-        require(bill.shortages.keys.all { code -> snapshot.resources.any { r -> r.code in allowedResources && r.drops.any { it.code == code } } }) {
+        require(bill.shortages.keys.all { code -> code in helperTargets || snapshot.resources.any { r -> r.code in allowedResources && r.drops.any { it.code == code } } }) {
             "Approved batch needs more non-gatherable stock; purchasing and combat fallback are disabled"
         }
-        run = run.copy(materialCommitments = bill.commitments, materialShortages = bill.shortages)
+        val pool = bank.mapValues { (code, n) -> (n - (bill.commitments[code] ?: 0)).coerceAtLeast(0) }.toMutableMap()
+        val plannedHelpers = helpers.map { h ->
+            require(h.quantity == bill.shortages[h.itemCode]) { "Helper ${h.character} quota must equal the bounded missing input bill (${bill.shortages[h.itemCode] ?: 0} ${h.itemCode}); reduce the batch if over 100 units" }
+            val c = snapshot.characters.single { it.name == h.character }
+            val helperBill = CampaignMaterials.plan(run.forHelper(h), 0, null, c.inventory - h.itemCode, pool)
+            require(helperBill.shortages.keys.all { code -> snapshot.resources.any { r -> r.code in h.allowedResources && r.drops.any { it.code == code } } }) {
+                "Helper batch needs unavailable non-gatherable inputs"
+            }
+            helperBill.commitments.forEach { (code, n) -> pool[code] = (pool[code] ?: 0) - n }
+            h.copy(materialCommitments = helperBill.commitments, materialShortages = helperBill.shortages)
+        }
+        run = run.copy(materialCommitments = bill.commitments, materialShortages = bill.shortages, helpers = plannedHelpers)
         // Approval precedes enqueue. A crash here leaves a paused orphan, never an auto-replayed action.
         val saved = CampaignExecutionState(previous.runs.takeLast(19) + run)
         configs.putCampaignExecution(saved)
@@ -124,7 +146,14 @@ class CampaignController(
         val task = requireNotNull(queue.enqueue(NewTask(spec.typeName, spec.toJson(), TaskSource.SYSTEM,
             priority = 25, assignedCharacter = character.name, requirements = TaskRequirements(allowedCharacters = setOf(character.name)),
             dedupeKey = "campaign:${run.id}", expiresAtMillis = run.expiresAtMillis))) { "Campaign task already exists; inspect approval before retrying" }
-        val linked = saved.copy(runs = saved.runs.map { if (it.id == run.id) it.copy(taskId = task.id) else it })
+        val linkedHelpers = run.helpers.map { h ->
+            val childSpec = TaskSpec.CampaignRun(run.id, h.id)
+            val child = requireNotNull(queue.enqueue(NewTask(childSpec.typeName, childSpec.toJson(), TaskSource.SYSTEM,
+                priority = 25, assignedCharacter = h.character, requirements = TaskRequirements(allowedCharacters = setOf(h.character)),
+                dedupeKey = "campaign:${run.id}:${h.id}", expiresAtMillis = run.expiresAtMillis))) { "Helper task link failed; stop and review the paused approval" }
+            h.copy(taskId = child.id)
+        }
+        val linked = saved.copy(runs = saved.runs.map { if (it.id == run.id) it.copy(taskId = task.id, helpers = linkedHelpers) else it })
         configs.putCampaignExecution(linked)
         linked
     }
@@ -139,14 +168,28 @@ class CampaignController(
         require(run.status == CampaignStatus.PAUSED && clock() < run.expiresAtMillis) { "Approval is terminal or expired" }
         val task = run.taskId?.let { queue.get(it) }
         require(task != null && !task.status.isTerminal && task.dedupeKey == "campaign:$id") { "Approval has no live linked task; stop and approve a new slice" }
-        save(state, run.copy(status = CampaignStatus.RUNNING, message = "Execution enabled for this bounded slice only."))
+        require(run.helpers.all { h -> h.taskId?.let { queue.get(it)?.let { row -> owned(row, run) && (!row.status.isTerminal || h.status == CampaignHelperStatus.DELIVERED) } } == true }) {
+            "Helper linkage missing or work ended; no automatic child regeneration"
+        }
+        val enabled = run.copy(status = CampaignStatus.RUNNING, message = "Execution enabled for this bounded slice and its explicitly approved helpers only.")
+        if (run.helpers.isNotEmpty()) {
+            val fresh = capture() // Failed reads cannot silently enable paused work.
+            try { restoreRunCommitments(enabled, fresh) }
+            catch (e: IllegalArgumentException) {
+                save(configs.campaignExecution(), enabled.copy(status = CampaignStatus.PAUSED, message = "Material claims changed; review before resuming."))
+                throw e
+            }
+        } else save(state, enabled)
+        configs.campaignExecution()
     }
 
     suspend fun stop(id: String): CampaignExecutionState = mutex.withLock {
         val state = configs.campaignExecution()
         val run = requireNotNull(state.runs.find { it.id == id })
         val saved = save(state, run.copy(status = CampaignStatus.FAILED, message = "Stopped by user; no manual work changed."))
-        run.taskId?.let { taskId -> queue.get(taskId)?.takeIf { owned(it, run) && !it.status.isTerminal }?.let { queue.cancel(taskId, "Campaign slice stopped") } }
+        (listOfNotNull(run.taskId) + run.helpers.mapNotNull { it.taskId }).forEach { taskId ->
+            queue.get(taskId)?.takeIf { owned(it, run) && !it.status.isTerminal }?.let { queue.cancel(taskId, "Campaign slice stopped") }
+        }
         saved
     }
 
@@ -155,7 +198,7 @@ class CampaignController(
         val state = configs.campaignExecution()
         val wanted = items.mapTo(mutableSetOf()) { it.code }
         val conflicts = state.runs.filter { run -> run.status == CampaignStatus.RUNNING && run.character != character &&
-            run.materialCommitments.keys.any { it in wanted } }
+            (run.materialCommitments.keys + run.helpers.flatMap { it.materialCommitments.keys }).any { it in wanted } }
         if (conflicts.isEmpty()) return@withLock
         val higher = queue.list(TaskFilter(character = character, statuses = setOf(TaskStatus.CLAIMED, TaskStatus.RUNNING), limit = 10))
             .any { it.type != "campaign_run" && it.priority > 25 && (it.claimedBy == character || it.assignedCharacter == character) }
@@ -170,15 +213,82 @@ class CampaignController(
         return try {
             val spec = TaskSpec.fromJson(task.spec) as? TaskSpec.CampaignRun ?: return false
             mutex.withLock {
-                val run = configs.campaignExecution().runs.find { it.id == spec.runId } ?: return@withLock false
+                var run = configs.campaignExecution().runs.find { it.id == spec.runId } ?: return@withLock false
+                if (run.status == CampaignStatus.RUNNING && (helperEnded(run) || run.taskId?.let { queue.get(it)?.status?.isTerminal != false } != false)) {
+                    run = run.copy(status = CampaignStatus.FAILED, message = "Campaign-owned work ended without a confirmed handoff; review before a new approval.")
+                    save(configs.campaignExecution(), run)
+                }
                 owned(task, run) && (run.status == CampaignStatus.COMPLETED || run.status == CampaignStatus.FAILED ||
-                    (run.status == CampaignStatus.RUNNING && configs.progression().enabled))
+                    spec.helperId?.let { id -> run.helpers.any { it.id == id && it.status == CampaignHelperStatus.DELIVERED } } == true ||
+                    (run.status == CampaignStatus.RUNNING && configs.progression().enabled &&
+                        (spec.helperId != null || run.helpers.all { it.status == CampaignHelperStatus.DELIVERED })))
             }
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { false }
     }
 
     suspend fun run(id: String): CampaignRun = mutex.withLock { requireNotNull(configs.campaignExecution().runs.find { it.id == id }) }
+
+    suspend fun observeHelper(id: String, helperId: String, observation: CampaignHelperInspection): CampaignRun = mutex.withLock {
+        val state = configs.campaignExecution()
+        val run = requireNotNull(state.runs.find { it.id == id })
+        val h = run.helpers.single { it.id == helperId }
+        if (run.status != CampaignStatus.RUNNING || h.status == CampaignHelperStatus.DELIVERED) return@withLock run
+        var delivered = h.deliveredUnits
+        h.pendingDelivery?.let { receipt ->
+            require(observation.inventoryTarget == receipt.inventoryBefore - receipt.quantity &&
+                observation.bankTarget >= receipt.bankBefore + receipt.quantity) {
+                "Ambiguous helper deposit: fresh inventory/bank do not prove the handoff; review, never replay automatically"
+            }
+            delivered += receipt.quantity
+        }
+        val updated = h.copy(baselineInventory = h.baselineInventory ?: observation.inventoryTarget,
+            deliveredUnits = delivered, status = if (delivered >= h.quantity) CampaignHelperStatus.DELIVERED else CampaignHelperStatus.PENDING,
+            pendingAction = false, pendingDelivery = null, lastObservation = observation.signature,
+            noProgressObservations = if (h.pendingAction && h.lastObservation == observation.signature) h.noProgressObservations + 1 else 0,
+            materialCommitments = observation.bill.commitments, materialShortages = observation.bill.shortages)
+        val helpers = run.helpers.map { if (it.id == helperId) updated else it }
+        val next = run.copy(helpers = helpers, phase = if (helpers.all { it.status == CampaignHelperStatus.DELIVERED }) CampaignPhase.SOURCING else CampaignPhase.WAITING_HELPERS)
+        save(state, next)
+        helperCommitmentsChanged(next, updated, observation.bankStock)
+        next
+    }
+
+    /** One account-wide debit, plus the helper's own cap. Never touches the parent's pending marker. */
+    suspend fun debitHelper(id: String, helperId: String, task: QueuedTask, action: CampaignAction,
+                            observation: CampaignHelperInspection): Int? = mutex.withLock {
+        val state = configs.campaignExecution()
+        val run = requireNotNull(state.runs.find { it.id == id })
+        val h = run.helpers.single { it.id == helperId }
+        if (!owned(task, run) || run.status != CampaignStatus.RUNNING || !configs.progression().enabled || clock() >= run.expiresAtMillis ||
+            run.actionAttempts >= run.maxActions || h.actionAttempts >= h.maxActions || h.status == CampaignHelperStatus.DELIVERED || h.pendingDelivery != null) return@withLock null
+        val craft = action.kind == "craft" && action.code == h.itemCode
+        if (craft && h.craftAttempts >= rootCraftLimit(run.forHelper(h))) return@withLock null
+        val attempt = h.actionAttempts + 1
+        val receipt = if (action.kind == "deposit") {
+            require(action.items.keys == setOf(h.itemCode)) { "Helpers deposit only their assigned output" }
+            val quantity = action.items.getValue(h.itemCode)
+            require(quantity in 1..(h.quantity - h.deliveredUnits) && quantity <= observation.inventoryTarget - requireNotNull(h.baselineInventory))
+            CampaignDelivery(quantity, observation.inventoryTarget, observation.bankTarget, attempt)
+        } else null
+        val updated = h.copy(actionAttempts = attempt, craftAttempts = h.craftAttempts + if (craft) 1 else 0,
+            pendingAction = true, pendingDelivery = receipt)
+        save(state, run.copy(actionAttempts = run.actionAttempts + 1, helpers = run.helpers.map { if (it.id == helperId) updated else it },
+            message = "Helper ${h.character}: action ${run.actionAttempts + 1}/${run.maxActions} authorized; shared budget debited."))
+        attempt
+    }
+
+    suspend fun confirmDelivery(id: String, helperId: String, attempt: Int) = mutex.withLock {
+        val state = configs.campaignExecution()
+        val run = requireNotNull(state.runs.find { it.id == id })
+        val h = run.helpers.single { it.id == helperId }
+        val receipt = h.pendingDelivery?.takeIf { it.attempt == attempt } ?: return@withLock
+        val delivered = h.deliveredUnits + receipt.quantity
+        val updated = h.copy(deliveredUnits = delivered, pendingDelivery = null, pendingAction = false,
+            status = if (delivered >= h.quantity) CampaignHelperStatus.DELIVERED else CampaignHelperStatus.PENDING)
+        val helpers = run.helpers.map { if (it.id == helperId) updated else it }
+        save(state, run.copy(helpers = helpers, phase = if (helpers.all { it.status == CampaignHelperStatus.DELIVERED }) CampaignPhase.SOURCING else CampaignPhase.WAITING_HELPERS))
+    }
 
     /** Record observed truth after any ambiguous/restarted action, before deciding to retry. */
     suspend fun observe(id: String, progress: Int, signature: String, observation: CampaignInspection? = null): CampaignRun = mutex.withLock {
@@ -235,6 +345,7 @@ class CampaignController(
         state.copy(runs = state.runs.map { if (it.id == run.id) run else it }).also {
             configs.putCampaignExecution(it)
             commitmentsChanged(run, null)
+            run.helpers.forEach { helperCommitmentsChanged(run, it, null) }
         }
 
     /** Restore only bank-backed intent before producers/workers start; never dispatch actions. */
@@ -256,20 +367,52 @@ class CampaignController(
                 save(configs.campaignExecution(), run.copy(status = CampaignStatus.FAILED, message = "Season/version changed; material commitments revoked."))
                 return@forEach
             }
-            val clamped = run.copy(materialCommitments = run.materialCommitments.mapValues { (code, n) ->
-                minOf(n, snapshot.availableBank[code] ?: 0) }.filterValues { it > 0 })
-            save(configs.campaignExecution(), clamped)
-            try { commitmentsChanged(clamped, snapshot.bankItems) }
+            try { restoreRunCommitments(run, snapshot) }
             catch (_: IllegalArgumentException) {
-                save(configs.campaignExecution(), clamped.copy(status = CampaignStatus.FAILED,
+                save(configs.campaignExecution(), run.copy(status = CampaignStatus.FAILED,
                     message = "Material commitments conflict after restart; review before a new approval."))
             }
         }
     }
 
-    private fun owned(task: QueuedTask, run: CampaignRun) = task.id == run.taskId && task.source == TaskSource.SYSTEM &&
-        task.assignedCharacter == run.character && task.priority == 25 && task.dedupeKey == "campaign:${run.id}" &&
-        (TaskSpec.fromJson(task.spec) as? TaskSpec.CampaignRun)?.runId == run.id
+    private suspend fun restoreRunCommitments(run: CampaignRun, snapshot: ProgressionSnapshot) {
+        require(snapshot.status.season.number == run.season && snapshot.status.version == run.gameVersion) { "Season/version changed" }
+        val floors = com.artifactsmmo.core.task.ThresholdPlanner.reserves(configs.thresholds(), configs.thresholdSettings())
+        val pool = snapshot.availableBank.mapValues { (code, n) -> (n - (floors[code] ?: 0)).coerceAtLeast(0) }.toMutableMap()
+        fun clamp(items: Map<String, Int>) = items.mapValues { (code, n) -> minOf(n, pool[code] ?: 0).coerceAtLeast(0).also { pool[code] = (pool[code] ?: 0) - it } }.filterValues { it > 0 }
+        val parent = snapshot.characters.single { it.name == run.character }
+        val objective = snapshot.achievements.single { it.code == run.achievement }.let { a ->
+            a.objectives.orEmpty().single { it.type == run.objectiveType && it.target == run.target && it.total == run.objectiveTotal }.let { o ->
+                if (a.isCompleted) o.total else requireNotNull(o.progress)
+            }
+        }
+        val parentBill = if (run.recipes.isNotEmpty()) CampaignMaterials.plan(run, objective, run.training?.let { parent.levels[it.skill] }, parent.inventory, pool) else null
+        val parentClaims = clamp(parentBill?.commitments ?: run.materialCommitments)
+        val clamped = run.copy(materialCommitments = parentClaims, materialShortages = parentBill?.shortages ?: run.materialShortages,
+            helpers = run.helpers.map { h ->
+                if (h.status == CampaignHelperStatus.DELIVERED) h.copy(materialCommitments = emptyMap()) else {
+                    val c = snapshot.characters.single { it.name == h.character }
+                    val available = ((c.inventory[h.itemCode] ?: 0) - (h.baselineInventory ?: (c.inventory[h.itemCode] ?: 0))).coerceAtLeast(0)
+                    val bill = CampaignMaterials.plan(run.forHelper(h), h.deliveredUnits + available, null, c.inventory, pool)
+                    h.copy(materialCommitments = clamp(bill.commitments), materialShortages = bill.shortages)
+                }
+            })
+        save(configs.campaignExecution(), clamped)
+        commitmentsChanged(clamped, snapshot.bankItems)
+        clamped.helpers.forEach { helperCommitmentsChanged(clamped, it, snapshot.bankItems) }
+    }
+
+    private suspend fun helperEnded(run: CampaignRun): Boolean = run.helpers.any { h ->
+        h.status != CampaignHelperStatus.DELIVERED && h.taskId?.let { queue.get(it)?.status?.isTerminal != false } == true
+    }
+
+    private fun owned(task: QueuedTask, run: CampaignRun): Boolean {
+        val spec = TaskSpec.fromJson(task.spec) as? TaskSpec.CampaignRun ?: return false
+        val h = spec.helperId?.let { id -> run.helpers.singleOrNull { it.id == id } ?: return false }
+        return spec.runId == run.id && task.id == (h?.taskId ?: run.taskId) && task.source == TaskSource.SYSTEM &&
+            task.assignedCharacter == (h?.character ?: run.character) && task.priority == 25 &&
+            task.dedupeKey == "campaign:${run.id}${h?.let { ":${it.id}" } ?: ""}"
+    }
 
     companion object {
         internal fun rootCraftLimit(run: CampaignRun): Int =

@@ -15,6 +15,8 @@ class BankService(transport: ApiTransport) : BaseApiService(transport) {
     private val itemWithdrawMutex = Mutex()
     /** Optional process-level reservation check; all item withdrawals still use ApiTransport. */
     var beforeWithdrawItems: suspend (String, List<SimpleItem>) -> Unit = { _, _ -> }
+    /** Successful withdrawals consume owner-managed claims before another caller can check surplus. */
+    var afterWithdrawItems: (String, List<SimpleItem>) -> Unit = { _, _ -> }
 
     /**
      * Get bank details
@@ -62,7 +64,9 @@ class BankService(transport: ApiTransport) : BaseApiService(transport) {
      */
     suspend fun withdrawItems(characterName: String, items: List<SimpleItem>): BankItemTransactionData = itemWithdrawMutex.withLock {
         beforeWithdrawItems(characterName, items)
-        post<ApiResponse<BankItemTransactionData>>("/my/$characterName/action/bank/withdraw/item", items).data
+        val result = post<ApiResponse<BankItemTransactionData>>("/my/$characterName/action/bank/withdraw/item", items).data
+        afterWithdrawItems(characterName, items)
+        result
     }
 
     /**

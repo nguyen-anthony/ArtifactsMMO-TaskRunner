@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api } from '../lib/api'
-  import type { CampaignExecutionState, ProgressionState } from '../lib/types'
+  import type { CampaignExecutionState, CampaignHelperRequest, ProgressionState } from '../lib/types'
   let { preview }: { preview: ProgressionState | null } = $props()
   let execution = $state<CampaignExecutionState | null>(null)
   let goalId = $state('')
@@ -10,6 +10,7 @@
   let train = $state(false)
   let trainingRecipe = $state('')
   let trainingBudget = $state(25)
+  let helpers = $state<CampaignHelperRequest[]>([])
   let acknowledge = $state(false)
   let busy = $state(false)
   let error = $state('')
@@ -31,7 +32,8 @@
     try {
       execution = await api.approveCampaign({ goalId, character, previewCapturedAtMillis: preview.plan.computedAtMillis,
         progressUnits: Number(units), maxActions: Number(budget), acknowledgeExecution: acknowledge,
-        trainingRecipeCode: train ? trainingRecipe : null, maxTrainingCrafts: train ? Number(trainingBudget) : 0 })
+        trainingRecipeCode: train ? trainingRecipe : null, maxTrainingCrafts: train ? Number(trainingBudget) : 0,
+        helpers: helpers.map((h) => ({ ...h, quantity: Number(h.quantity), maxActions: Number(h.maxActions) })) })
       acknowledge = false
     } catch (e: any) { error = e.message } finally { busy = false }
   }
@@ -44,8 +46,8 @@
 
 <section class="card">
   <h3>Bounded campaign execution · opt-in</h3>
-  <p>Previewing is read-only. This separate control can create <strong>one paused campaign task</strong>. Only <strong>Resume</strong> authorizes real game actions.</p>
-  <p class="muted">The selected character handles the entire slice. Ordinary gathering, crafting, walking-only routes, and related bank transfers only. A locked objective recipe requires a separate bounded training choice below. No purchases, paid travel, gear changes, combat, events, offerings, recycling or deletion. Manual/event/raid work retains its existing priority.</p>
+  <p>Previewing is read-only. This separate control can create <strong>one paused objective task and up to two explicitly approved helper tasks</strong>. Only <strong>Resume</strong> authorizes real game actions.</p>
+  <p class="muted">The selected specialist handles training and the achievement craft; optional helpers supply fixed material quotas first. Ordinary gathering, qualified crafting, walking-only routes, and related bank transfers only. No purchases, paid travel, gear changes, combat, events, offerings, recycling or deletion. Manual/event/raid work retains its existing priority.</p>
   {#if error}<p class="bad" role="alert">{error}</p>{/if}
   <button disabled={busy} onclick={refresh}>Refresh execution status</button>
   {#if !current}
@@ -70,8 +72,21 @@
       </div>
       <p class="muted">One already-unlocked recipe, in the objective's skill, up to ten levels toward its unlock. The equipment crafter role is enforced. Training crafts consume both this cap and the overall action budget. XP/levels are re-read after each action; estimates never authorize extra crafts. Intermediate and gathering skill training are not included.</p>
     {/if}
+    <h4>Optional material helpers · crafting objectives only</h4>
+    <p class="muted">Each helper must be a different character supplying a different missing input. Quotas must match the bounded missing input bill (1–100 units). Helpers can gather or perform already-unlocked non-equipment crafts, including cooking/alchemy; no helper training or helper-to-helper chains. The specialist waits for all confirmed deliveries, then rechecks actual stock.</p>
+    {#each helpers as h, i}
+      <div class="row">
+        <label>Helper character<select bind:value={h.character}><option value="">Choose helper</option>{#each preview?.plan?.characters ?? [] as c}<option value={c.name}>{c.name}</option>{/each}</select></label>
+        <label>Required input code<input bind:value={h.itemCode} placeholder="Missing material code" /></label>
+        <label>Delivery quota<input type="number" min="1" max="100" bind:value={h.quantity} /></label>
+        <label>Helper action cap<input type="number" min="1" max="200" bind:value={h.maxActions} /></label>
+        <button onclick={() => helpers = helpers.filter((_, n) => n !== i)}>Remove helper</button>
+      </div>
+    {/each}
+    <button disabled={helpers.length >= 2 || busy} onclick={() => helpers = [...helpers, { character: '', itemCode: '', quantity: 1, maxActions: 50 }]}>Add explicitly approved helper</button>
+    <p class="muted">All helper moves, production and bank transfers consume the same overall action budget, not an additional allowance. Approval stays paused until every task link is saved. Inspect each helper and quota before Resume. Failure stops the slice; no automatic replacement or spending fallback.</p>
     <p class="muted">Refresh and review a preview less than two minutes old before approving. Moves and transfers also consume the action budget. Each craft produces its recipe yield, which may exceed the remaining slice units. Approval expires after six hours. Three consecutive attempts without observable progress stop the slice.</p>
-    <label><input type="checkbox" bind:checked={acknowledge} /> I reviewed this goal and character and authorize creating a paused, bounded task. I understand Resume will perform game actions.</label>
+    <label><input type="checkbox" bind:checked={acknowledge} /> I reviewed this goal, specialist, training and any helper quotas, and authorize creating these paused, bounded tasks. I understand Resume will perform game actions on every listed character.</label>
     <p><button disabled={busy || !acknowledge || !goalId || !character || (train && !trainingRecipe) || !preview?.config.enabled || preview.stale} onclick={approve}>Approve paused slice</button></p>
   {/if}
   {#each [...(execution?.runs ?? [])].reverse() as run (run.id)}
@@ -84,6 +99,10 @@
         <p>Approved training: <strong>{run.training.recipeCode}</strong> · {run.training.skill} {run.training.baselineLevel} → {run.training.targetLevel} · crafts {run.training.craftAttempts}/{run.training.maxCrafts}. Last official level {run.training.lastLevel ?? 'not read'}, XP {run.training.lastXp ?? 'not read'}.</p>
       {/if}
       <p class="muted">Remaining bank-backed material intent: {stock(run.materialCommitments ?? {})}. Remaining leaf shortages: {stock(run.materialShortages ?? {})}. This is a conservative maximum-batch bill, not promised output. Active claims are released on pause/preemption/stop; fresh stock must be re-acquired on resume.</p>
+      {#each run.helpers ?? [] as h (h.id)}
+        <p><strong>{h.character} → {h.itemCode}</strong> · {h.status.toLowerCase()} · confirmed deposits {h.deliveredUnits}/{h.quantity} · actions {h.actionAttempts}/{h.maxActions} (shared total above) · task {h.taskId ? `#${h.taskId}` : 'unlinked — stop and review'}{h.pendingDelivery ? ' · deposit receipt awaiting reconciliation' : ''}</p>
+        <p class="muted">Helper material intent: {stock(h.materialCommitments)}. Shortages: {stock(h.materialShortages)}. Existing output in the helper's starting inventory is not donated; only newly produced surplus is delivered.</p>
+      {/each}
       {#if run.status === 'PAUSED' || run.status === 'RUNNING'}
         <div class="row">
           {#if run.status === 'PAUSED'}<button disabled={busy} onclick={() => control(run.id, 'resume')}>Resume real execution</button>

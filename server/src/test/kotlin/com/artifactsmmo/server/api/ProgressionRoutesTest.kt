@@ -43,9 +43,10 @@ class ProgressionRoutesTest {
             when (method.name) {
                 "enqueue" -> {
                     val task = args[0] as NewTask
-                    QueuedTask(1, task.type, task.spec, task.priority, task.source, TaskStatus.PENDING,
+                    val id = (rows.keys.maxOrNull() ?: 0L) + 1
+                    QueuedTask(id, task.type, task.spec, task.priority, task.source, TaskStatus.PENDING,
                         assignedCharacter = task.assignedCharacter, dedupeKey = task.dedupeKey,
-                        expiresAtMillis = task.expiresAtMillis, createdAtMillis = 1_000, updatedAtMillis = 1_000).also { rows[1] = it }
+                        expiresAtMillis = task.expiresAtMillis, createdAtMillis = 1_000, updatedAtMillis = 1_000).also { rows[id] = it }
                 }
                 "get" -> rows[args[0] as Long]
                 "cancel" -> { val id = args[0] as Long; rows[id] = rows.getValue(id).copy(status = TaskStatus.CANCELLED); Unit }
@@ -117,7 +118,27 @@ class ProgressionRoutesTest {
         assertEquals(HttpStatusCode.OK, trainingApproval.status, trainingApproval.bodyAsText())
         assertTrue(trainingApproval.bodyAsText().contains("\"targetLevel\":35"))
         assertTrue(trainingApproval.bodyAsText().contains("\"maxCrafts\":3"))
-        assertFalse(service.allowed(rows.getValue(1)))
+        assertFalse(service.allowed(rows.values.last()))
+        val trainingRun = service.state().runs.last()
+        assertEquals(HttpStatusCode.OK, c.post("/api/progression/execution/${trainingRun.id}/stop").status)
+        snapshot = snapshot.copy(characters = snapshot.characters + ProgressionCharacter("miner", mapOf("mining" to 40)))
+        val withHelper = c.post("/api/progression/execution/approve") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"goalId":"$craftingGoal","character":"crafter","previewCapturedAtMillis":1000,"acknowledgeExecution":true,"trainingRecipeCode":"training","maxTrainingCrafts":3,"helpers":[{"character":"miner","itemCode":"ore","quantity":5,"maxActions":20}]}""")
+        }
+        assertEquals(HttpStatusCode.OK, withHelper.status, withHelper.bodyAsText())
+        val crew = service.state().runs.last()
+        assertEquals(1, crew.helpers.size)
+        assertFalse(service.allowed(rows.getValue(crew.helpers.single().taskId!!)))
+        assertEquals(HttpStatusCode.OK, c.post("/api/progression/execution/${crew.id}/resume").status)
+        assertFalse(service.allowed(rows.getValue(crew.taskId!!)), "specialist waits for actual helper handoff")
+        assertTrue(service.allowed(rows.getValue(crew.helpers.single().taskId!!)))
+        assertEquals(HttpStatusCode.BadRequest, c.post("/api/tasks") {
+            contentType(ContentType.Application.Json); setBody("""{"spec":{"kind":"campaign_run","runId":"${crew.id}","helperId":"helper-1"}}""")
+        }.status)
+        assertEquals(HttpStatusCode.OK, c.post("/api/progression/execution/${crew.id}/stop").status)
+        assertEquals(TaskStatus.CANCELLED, rows.getValue(crew.taskId!!).status)
+        assertEquals(TaskStatus.CANCELLED, rows.getValue(crew.helpers.single().taskId!!).status)
     }
 
     @Test fun `progression requires auth and saving preview policy never touches queue or workers`() = testApplication {
