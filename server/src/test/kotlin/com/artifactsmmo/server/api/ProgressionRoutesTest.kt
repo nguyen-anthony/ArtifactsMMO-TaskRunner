@@ -52,7 +52,7 @@ class ProgressionRoutesTest {
                 else -> error("Unexpected queue operation ${method.name}")
             }
         } as TaskQueue
-        val snapshot = ProgressionSnapshot(1_000, GameStatus("9.0.0", GameSeason(9, "Season")),
+        var snapshot = ProgressionSnapshot(1_000, GameStatus("9.0.0", GameSeason(9, "Season")),
             listOf(Achievement("ore", points = 1, objectives = listOf(AchievementObjective("gathering", "ore", 100, 0)))),
             listOf(ProgressionCharacter("crafter", mapOf("mining" to 40))),
             listOf(Item("Ore", "ore", 1, "resource", "", "", tradeable = true)),
@@ -97,6 +97,27 @@ class ProgressionRoutesTest {
         }.status)
         assertEquals(HttpStatusCode.OK, c.post("/api/progression/execution/${run.id}/stop").status)
         assertEquals(TaskStatus.CANCELLED, rows.getValue(1).status)
+
+        snapshot = snapshot.copy(
+            achievements = listOf(Achievement("craft", points = 1, objectives = listOf(AchievementObjective("crafting", "necklace", 1, 0)))),
+            characters = listOf(ProgressionCharacter("crafter", mapOf("mining" to 40, "jewelrycrafting" to 32), xp = mapOf("jewelrycrafting" to 10))),
+            items = snapshot.items + listOf(
+                Item("Training", "training", 30, "resource", "", "", craft = CraftInfo("jewelrycrafting", 30, listOf(SimpleItem("ore", 1)), 1), tradeable = true),
+                Item("Necklace", "necklace", 35, "resource", "", "", craft = CraftInfo("jewelrycrafting", 35, listOf(SimpleItem("ore", 2)), 1), tradeable = true)))
+        configs.putProgression(ProgressionConfig(enabled = true, equipmentCrafter = "crafter"))
+        val craftingGoal = com.artifactsmmo.engine.progression.ProgressionPlanner().plan(snapshot, configs.progression()).goals.single().id
+        assertEquals(HttpStatusCode.BadRequest, c.post("/api/progression/execution/approve") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"goalId":"$craftingGoal","character":"crafter","previewCapturedAtMillis":1000,"acknowledgeExecution":true}""")
+        }.status, "old clients must not silently authorize training")
+        val trainingApproval = c.post("/api/progression/execution/approve") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"goalId":"$craftingGoal","character":"crafter","previewCapturedAtMillis":1000,"acknowledgeExecution":true,"trainingRecipeCode":"training","maxTrainingCrafts":3}""")
+        }
+        assertEquals(HttpStatusCode.OK, trainingApproval.status, trainingApproval.bodyAsText())
+        assertTrue(trainingApproval.bodyAsText().contains("\"targetLevel\":35"))
+        assertTrue(trainingApproval.bodyAsText().contains("\"maxCrafts\":3"))
+        assertFalse(service.allowed(rows.getValue(1)))
     }
 
     @Test fun `progression requires auth and saving preview policy never touches queue or workers`() = testApplication {

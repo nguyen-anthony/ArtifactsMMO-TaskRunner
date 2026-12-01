@@ -55,4 +55,28 @@ class BankReservationsTest {
         now = 1_001
         assertEquals(bank, r.available(setOf("bob"), bank))
     }
+
+    @Test
+    fun `managed batch commitments require explicit reconciliation not late withdrawal logs or ttl`() {
+        var now = 0L
+        val r = BankReservations(ttlMillis = 1_000, clock = { now })
+        r.reserve("campaign:bill:1", setOf("alice"), mapOf("potion" to 10), bank, managed = true)
+        r.consume("alice", mapOf("potion" to 5))
+        now = 10_000
+        assertEquals(mapOf("potion" to 10), r.all().single().items)
+        assertEquals(mapOf("potion" to 3), r.reserve("campaign:bill:1", setOf("alice"), mapOf("potion" to 3), bank, managed = true))
+        r.release("campaign:bill:1")
+        assertEquals(bank, r.available(emptySet(), bank))
+    }
+
+    @Test
+    fun `managed commitments expire with approval even when its worker never runs again`() {
+        var now = 0L
+        val r = BankReservations(ttlMillis = 1_000, clock = { now })
+        r.reserve("campaign:bill:1", setOf("alice"), mapOf("potion" to 10), bank, managed = true, expiresAtMillis = 5_000)
+        now = 4_999
+        assertEquals(1, r.all().size)
+        now = 5_000
+        assertEquals(bank, r.available(emptySet(), bank))
+    }
 }

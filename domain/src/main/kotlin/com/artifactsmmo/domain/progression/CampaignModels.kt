@@ -14,7 +14,31 @@ data class CampaignStartRequest(
     val progressUnits: Int = 1,
     val maxActions: Int = 100,
     val acknowledgeExecution: Boolean = false,
+    val trainingRecipeCode: String? = null,
+    val maxTrainingCrafts: Int = 0,
 )
+
+/** Fixed authority for one skill unlock, not an open-ended leveling policy. */
+@Serializable
+data class CampaignTraining(
+    val recipeCode: String,
+    val skill: String,
+    val baselineLevel: Int,
+    val targetLevel: Int,
+    val maxCrafts: Int,
+    val craftAttempts: Int = 0,
+    val lastLevel: Int? = null,
+    val lastXp: Int? = null,
+    val pendingCraft: Boolean = false,
+    val noXpObservations: Int = 0,
+)
+
+@Serializable
+enum class CampaignPhase { SOURCING, TRAINING, OBJECTIVE, VERIFYING }
+
+/** Frozen recipe contract; changes require a new approval even within a game patch. */
+@Serializable
+data class CampaignRecipe(val skill: String, val level: Int, val yield: Int, val ingredients: Map<String, Int>)
 
 /** Persisted before enqueue; action attempts are debited before sending any game action. */
 @Serializable
@@ -46,6 +70,12 @@ data class CampaignRun(
     val message: String = "Approved, paused. Resume explicitly to permit game actions.",
     val rootYield: Int = 1,
     val rootCraftAttempts: Int = 0,
+    val training: CampaignTraining? = null,
+    val phase: CampaignPhase = CampaignPhase.SOURCING,
+    val recipes: Map<String, CampaignRecipe> = emptyMap(),
+    /** Remaining bank-backed bill, not promised output. Inactive work retains intent only. */
+    val materialCommitments: Map<String, Int> = emptyMap(),
+    val materialShortages: Map<String, Int> = emptyMap(),
 )
 
 @Serializable

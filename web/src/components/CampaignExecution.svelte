@@ -7,12 +7,18 @@
   let character = $state('')
   let units = $state(1)
   let budget = $state(100)
+  let train = $state(false)
+  let trainingRecipe = $state('')
+  let trainingBudget = $state(25)
   let acknowledge = $state(false)
   let busy = $state(false)
   let error = $state('')
   const choices = $derived((preview?.plan?.goals ?? []).filter((g) => ['gathering', 'crafting'].includes(g.type)
     && (g.remaining ?? 0) > 0 && !g.existingTaskIds.length))
   const current = $derived(execution?.runs.find((r) => r.status === 'RUNNING' || r.status === 'PAUSED'))
+  const trainingChoices = $derived((preview?.plan?.recommendations ?? []).filter((r) =>
+    r.action === 'train_craft' && r.goalIds.includes(goalId) && r.character === character))
+  const stock = (items: Record<string, number>) => Object.entries(items).map(([code, n]) => `${n} ${code}`).join(', ') || 'none'
   const date = (n: number) => new Date(n).toLocaleString()
 
   async function refresh() {
@@ -24,7 +30,8 @@
     busy = true; error = ''
     try {
       execution = await api.approveCampaign({ goalId, character, previewCapturedAtMillis: preview.plan.computedAtMillis,
-        progressUnits: Number(units), maxActions: Number(budget), acknowledgeExecution: acknowledge })
+        progressUnits: Number(units), maxActions: Number(budget), acknowledgeExecution: acknowledge,
+        trainingRecipeCode: train ? trainingRecipe : null, maxTrainingCrafts: train ? Number(trainingBudget) : 0 })
       acknowledge = false
     } catch (e: any) { error = e.message } finally { busy = false }
   }
@@ -38,7 +45,7 @@
 <section class="card">
   <h3>Bounded campaign execution · opt-in</h3>
   <p>Previewing is read-only. This separate control can create <strong>one paused campaign task</strong>. Only <strong>Resume</strong> authorizes real game actions.</p>
-  <p class="muted">The selected character handles the entire slice. Only ordinary gathering, unlocked recipes, walking-only routes, and related bank transfers are supported. No purchases, paid travel, gear changes, combat, events, offerings, recycling or deletion. Manual/event/raid work retains its existing priority.</p>
+  <p class="muted">The selected character handles the entire slice. Ordinary gathering, crafting, walking-only routes, and related bank transfers only. A locked objective recipe requires a separate bounded training choice below. No purchases, paid travel, gear changes, combat, events, offerings, recycling or deletion. Manual/event/raid work retains its existing priority.</p>
   {#if error}<p class="bad" role="alert">{error}</p>{/if}
   <button disabled={busy} onclick={refresh}>Refresh execution status</button>
   {#if !current}
@@ -52,15 +59,31 @@
       <label>Progress units (1–25)<input type="number" min="1" max="25" bind:value={units} /></label>
       <label>All action attempts (1–200)<input type="number" min="1" max="200" bind:value={budget} /></label>
     </div>
+    <label><input type="checkbox" bind:checked={train} /> Also authorize bounded specialist training to unlock this objective recipe</label>
+    {#if train}
+      <div class="row">
+        <label>Reviewed training recipe code
+          <input list="campaign-training-recipes" bind:value={trainingRecipe} placeholder="Recipe from reviewed training proposal" />
+          <datalist id="campaign-training-recipes">{#each trainingChoices as r}<option value={r.code}>{r.skill} → {r.targetLevel}</option>{/each}</datalist>
+        </label>
+        <label>Training craft attempts (1–100)<input type="number" min="1" max="100" bind:value={trainingBudget} /></label>
+      </div>
+      <p class="muted">One already-unlocked recipe, in the objective's skill, up to ten levels toward its unlock. The equipment crafter role is enforced. Training crafts consume both this cap and the overall action budget. XP/levels are re-read after each action; estimates never authorize extra crafts. Intermediate and gathering skill training are not included.</p>
+    {/if}
     <p class="muted">Refresh and review a preview less than two minutes old before approving. Moves and transfers also consume the action budget. Each craft produces its recipe yield, which may exceed the remaining slice units. Approval expires after six hours. Three consecutive attempts without observable progress stop the slice.</p>
     <label><input type="checkbox" bind:checked={acknowledge} /> I reviewed this goal and character and authorize creating a paused, bounded task. I understand Resume will perform game actions.</label>
-    <p><button disabled={busy || !acknowledge || !goalId || !character || !preview?.config.enabled || preview.stale} onclick={approve}>Approve paused slice</button></p>
+    <p><button disabled={busy || !acknowledge || !goalId || !character || (train && !trainingRecipe) || !preview?.config.enabled || preview.stale} onclick={approve}>Approve paused slice</button></p>
   {/if}
   {#each [...(execution?.runs ?? [])].reverse() as run (run.id)}
     <article>
       <strong>{run.character} · {run.objectiveType} {run.target} · {run.status.toLowerCase()}</strong>
       <p>{run.message}</p>
       <p class="muted">Official progress last read: {run.lastProgress ?? run.baselineProgress} → slice target {run.targetProgress}. Attempts {run.actionAttempts}/{run.maxActions} · task {run.taskId ? `#${run.taskId}` : 'not linked (stop and reapprove)'} · expires {date(run.expiresAtMillis)}</p>
+      <p>Stage: {(run.phase ?? 'SOURCING').toLowerCase()}</p>
+      {#if run.training}
+        <p>Approved training: <strong>{run.training.recipeCode}</strong> · {run.training.skill} {run.training.baselineLevel} → {run.training.targetLevel} · crafts {run.training.craftAttempts}/{run.training.maxCrafts}. Last official level {run.training.lastLevel ?? 'not read'}, XP {run.training.lastXp ?? 'not read'}.</p>
+      {/if}
+      <p class="muted">Remaining bank-backed material intent: {stock(run.materialCommitments ?? {})}. Remaining leaf shortages: {stock(run.materialShortages ?? {})}. This is a conservative maximum-batch bill, not promised output. Active claims are released on pause/preemption/stop; fresh stock must be re-acquired on resume.</p>
       {#if run.status === 'PAUSED' || run.status === 'RUNNING'}
         <div class="row">
           {#if run.status === 'PAUSED'}<button disabled={busy} onclick={() => control(run.id, 'resume')}>Resume real execution</button>

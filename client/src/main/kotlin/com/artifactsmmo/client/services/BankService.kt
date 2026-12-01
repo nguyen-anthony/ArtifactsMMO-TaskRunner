@@ -5,11 +5,14 @@ import com.artifactsmmo.client.BaseApiService
 import com.artifactsmmo.client.models.*
 import io.ktor.client.*
 import io.ktor.client.request.parameter
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Service for bank operations
  */
 class BankService(transport: ApiTransport) : BaseApiService(transport) {
+    private val itemWithdrawMutex = Mutex()
     /** Optional process-level reservation check; all item withdrawals still use ApiTransport. */
     var beforeWithdrawItems: suspend (String, List<SimpleItem>) -> Unit = { _, _ -> }
 
@@ -57,9 +60,9 @@ class BankService(transport: ApiTransport) : BaseApiService(transport) {
     /**
      * Withdraw items from the bank
      */
-    suspend fun withdrawItems(characterName: String, items: List<SimpleItem>): BankItemTransactionData {
+    suspend fun withdrawItems(characterName: String, items: List<SimpleItem>): BankItemTransactionData = itemWithdrawMutex.withLock {
         beforeWithdrawItems(characterName, items)
-        return post<ApiResponse<BankItemTransactionData>>("/my/$characterName/action/bank/withdraw/item", items).data
+        post<ApiResponse<BankItemTransactionData>>("/my/$characterName/action/bank/withdraw/item", items).data
     }
 
     /**

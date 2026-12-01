@@ -5,6 +5,7 @@ import com.artifactsmmo.client.utils.CharacterUtils
 import com.artifactsmmo.core.offering.*
 import com.artifactsmmo.core.task.*
 import com.artifactsmmo.domain.progression.CampaignRun
+import com.artifactsmmo.domain.progression.CampaignPhase
 import com.artifactsmmo.domain.task.TaskSpec
 import com.artifactsmmo.engine.config.TypedConfigs
 
@@ -19,13 +20,17 @@ class SafeCampaignOps(
 ) : CampaignOps {
 
     override suspend fun inspect(run: CampaignRun, taskId: Long): CampaignInspection {
-        release(taskId)
+        afterStep(taskId)
         require(clock() < run.expiresAtMillis) { "Approval expired" }
         val s = capture()
         require(s.status.season.number == run.season && s.status.version == run.gameVersion) { "Season/version changed; reapprove after review" }
         val config = configs.progression()
         val floors = ThresholdPlanner.reserves(configs.thresholds(), configs.thresholdSettings())
-        val usableBank = s.availableBank.mapValues { (code, n) -> (n - (floors[code] ?: 0)).coerceAtLeast(0) }
+        val own = helper.bankState.reservations.all().filter { it.owner == CampaignCommitments.owner(taskId) }
+            .flatMap { it.items.entries }.groupBy { it.key }.mapValues { (_, rows) -> rows.sumOf { it.value } }
+        val usableBank = s.bankItems.mapValues { (code, n) ->
+            (minOf(n, (s.availableBank[code] ?: 0) + (own[code] ?: 0)) - (floors[code] ?: 0)).coerceAtLeast(0)
+        }
         require(config.enabled && run.character !in config.excludedCharacters) { "Campaign preview disabled or character excluded" }
         val settings = s.characters.single { it.name == run.character }
         require(settings.enabled) { "Character disabled" }
@@ -35,13 +40,31 @@ class SafeCampaignOps(
         }
         val progress = if (achievement.isCompleted) objective.total else requireNotNull(objective.progress) { "Unknown official progress" }
         val char = helper.refreshCharacter(run.character)
+        val training = run.training
+        val level = training?.let { requireNotNull(CharacterUtils.getSkillLevel(char, it.skill)) }
+        val xp = training?.let { requireNotNull(s.characters.single { c -> c.name == run.character }.xp[it.skill]) { "Unknown official skill XP" } }
+        require(xp == null || xp >= 0) { "Invalid skill XP" }
+        val isTraining = training != null && requireNotNull(level) < training.targetLevel
         val inventory = char.inventory.filter { it.quantity > 0 && it.code.isNotEmpty() }.associate { it.code to it.quantity }
         val signature = buildString {
             append(progress); append("@${char.x},${char.y},${char.layer}")
+            append("|skill:$level:$xp")
             run.allowedItems.sorted().forEach { append("|$it:${s.bankItems[it] ?: 0}:${inventory[it] ?: 0}") }
         }
-        fun result(action: CampaignAction? = null, blocker: String? = null) = CampaignInspection(progress, signature, action, blocker)
+        var bill: CampaignMaterialBill? = null
+        fun result(action: CampaignAction? = null, blocker: String? = null) = CampaignInspection(progress, signature, action, blocker,
+            phase = when {
+                progress >= run.targetProgress -> CampaignPhase.VERIFYING
+                action?.kind == "craft" && action.trainingCraft -> CampaignPhase.TRAINING
+                action?.kind == "craft" && action.code == run.target -> CampaignPhase.OBJECTIVE
+                else -> CampaignPhase.SOURCING
+            }, skillLevel = level, skillXp = xp, bill = bill, bankStock = s.bankItems)
         if (progress >= run.targetProgress) return result()
+        if (run.objectiveType == "crafting" && run.rootCraftAttempts >= CampaignController.rootCraftLimit(run))
+            return result(blocker = "Approved root-craft attempts exhausted without confirmed official credit; reconcile before sourcing or crafting again")
+        if (isTraining && training.craftAttempts >= training.maxCrafts) return result(blocker = "Training craft budget exhausted before the official unlock; review instead of extending it")
+        if (training != null && level!! < maxOf(training.baselineLevel, training.lastLevel ?: training.baselineLevel))
+            return result(blocker = "Specialist level regressed; review approval")
         require(s.queueCoverageComplete) { "Queue coverage incomplete" }
         val other = s.copy(queuedTasks = s.queuedTasks.filter { it.id != taskId })
         val work = ProgressionWorkContext(other)
@@ -50,6 +73,10 @@ class SafeCampaignOps(
         require(!conflict) { "Related production or competing material consumer exists; review instead of duplicating it" }
         fun stock(code: String) = (usableBank[code] ?: 0) + (inventory[code] ?: 0)
         val items = s.items.associateBy { it.code }
+        run.recipes.forEach { (code, approved) ->
+            require(items[code]?.campaignRecipe() == approved) { "Recipe $code changed; review approval" }
+        }
+        if (run.recipes.isNotEmpty()) bill = CampaignMaterials.plan(run, progress, level, inventory, usableBank)
         fun craftAllowed(item: Item): Boolean {
             val craft = item.craft ?: return false
             val skill = craft.skill ?: return false
@@ -68,18 +95,21 @@ class SafeCampaignOps(
             override suspend fun secondsPerKill(monsterCode: String): Double? = null
             override suspend fun owned(code: String) = stock(code)
         }
+        val craftTarget = if (isTraining) requireNotNull(training).recipeCode else run.target
         val next: AcquireStep = if (run.objectiveType == "gathering") {
             require(settings.allowedTypes?.contains("gather") != false) { "Character disallows gathering" }
             val resource = s.resources.filter { r -> r.code in run.allowedResources && r.drops.any { it.code == run.target } &&
+                s.events.none { it.content.code == r.code } &&
                 (CharacterUtils.getSkillLevel(char, r.skill) ?: 0) >= r.level && walkingTarget(char, "resource", r.code) != null }
                 .minByOrNull { it.drops.first { it.code == run.target }.rate }
                 ?: return result(blocker = "No safe walking-only ordinary gathering source")
             AcquireStep.Gather(resource.code, resource.skill, run.target)
         } else {
-            val item = requireNotNull(items[run.target])
+            val item = requireNotNull(items[craftTarget])
             require(craftAllowed(item)) { "Craft skill, role or item conditions changed" }
+            if (isTraining) require(ProgressionPlanner.craftXp(item, requireNotNull(level)) > 0) { "Training recipe is outside its XP window" }
             val craft = requireNotNull(item.craft)
-            require((craft.quantity ?: 1).coerceAtLeast(1) == run.rootYield) { "Recipe yield changed; review approval" }
+            if (!isTraining) require((craft.quantity ?: 1).coerceAtLeast(1) == run.rootYield) { "Recipe yield changed; review approval" }
             var missing: AcquireStep? = null
             for (ingredient in craft.items) {
                 if (stock(ingredient.code) >= ingredient.quantity) continue
@@ -89,7 +119,7 @@ class SafeCampaignOps(
                     AcquirePlan.Ready -> Unit
                 }
             }
-            missing ?: AcquireStep.Craft(run.target, requireNotNull(craft.skill), 1)
+            missing ?: AcquireStep.Craft(craftTarget, requireNotNull(craft.skill), 1)
         }
         require(next !is AcquireStep.Fight) { "Combat is not approved" }
         val relevant = inventory.filterKeys { it in run.allowedItems }
@@ -122,7 +152,8 @@ class SafeCampaignOps(
                     return result(atOrMove(char, bank, CampaignAction("withdraw", items = withdraw, bankStock = s.bankItems)))
                 }
                 val tile = walkingTarget(char, "workshop", next.skill) ?: return result(blocker = "No walking-only workshop route")
-                return result(atOrMove(char, tile, CampaignAction("craft", item.code)))
+                return result(atOrMove(char, tile, CampaignAction("craft", item.code,
+                    trainingCraft = isTraining && item.code == craftTarget)))
             }
             is AcquireStep.Fight -> error("Combat is not approved")
         }
@@ -146,6 +177,7 @@ class SafeCampaignOps(
             "craft" -> {
                 require(action.code in run.allowedItems)
                 val item = helper.contentCache.getItem(action.code)
+                run.recipes[action.code]?.let { require(item.campaignRecipe() == it) { "Recipe changed before dispatch; review approval" } }
                 require(item.conditions.isEmpty() && atContent(char, "workshop", requireNotNull(item.craft?.skill)))
                 helper.craft(run.character, action.code, 1)
             }
@@ -154,8 +186,13 @@ class SafeCampaignOps(
                 val rows = action.items.map { SimpleItem(it.key, it.value) }
                 if (action.kind == "withdraw") {
                     val id = requireNotNull(run.taskId)
-                    val granted = helper.bankState.reservations.reserve("campaign:$id", setOf(run.character), action.items, action.bankStock)
-                    require(granted == action.items) { "Another plan reserved these inputs" }
+                    val billClaim = helper.bankState.reservations.all().find { it.owner == CampaignCommitments.owner(id) }
+                    if (billClaim != null) {
+                        require(action.items.all { (code, n) -> (billClaim.items[code] ?: 0) >= n }) { "Withdrawal is outside the material commitment" }
+                    } else {
+                        val granted = helper.bankState.reservations.reserve("campaign:$id", setOf(run.character), action.items, action.bankStock)
+                        require(granted == action.items) { "Another plan reserved these inputs" }
+                    }
                     val response = client.bank.withdrawItems(run.character, rows)
                     helper.waitForCooldown(response.cooldown.expiration)
                 } else {
@@ -167,7 +204,11 @@ class SafeCampaignOps(
         }
     }
 
-    override fun release(taskId: Long) { helper.bankState.release("campaign:$taskId") }
+    override fun afterStep(taskId: Long) { helper.bankState.release("campaign:$taskId") }
+    override fun release(taskId: Long) {
+        afterStep(taskId)
+        helper.bankState.release(CampaignCommitments.owner(taskId))
+    }
 
     private fun walkingTarget(char: Character, type: String, code: String? = null): MapInfo? {
         val graph = helper.contentCache.regionGraph ?: return null

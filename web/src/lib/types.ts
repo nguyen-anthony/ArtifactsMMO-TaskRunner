@@ -196,7 +196,14 @@ export interface ProgressionState {
 export type CampaignStatus = 'PAUSED' | 'RUNNING' | 'COMPLETED' | 'FAILED'
 export interface CampaignStartRequest {
   goalId: string; character: string; previewCapturedAtMillis: number; progressUnits: number; maxActions: number; acknowledgeExecution: boolean
+  trainingRecipeCode?: string | null; maxTrainingCrafts?: number
 }
+export interface CampaignTraining {
+  recipeCode: string; skill: string; baselineLevel: number; targetLevel: number; maxCrafts: number; craftAttempts: number
+  lastLevel?: number | null; lastXp?: number | null; pendingCraft: boolean; noXpObservations: number
+}
+export type CampaignPhase = 'SOURCING' | 'TRAINING' | 'OBJECTIVE' | 'VERIFYING'
+export interface CampaignRecipe { skill: string; level: number; yield: number; ingredients: Record<string, number> }
 export interface CampaignRun {
   id: string; goalId: string; season: number; gameVersion: string; achievement: string; objectiveType: string; target: string
   objectiveTotal: number; baselineProgress: number; targetProgress: number; character: string; maxActions: number
@@ -204,6 +211,8 @@ export interface CampaignRun {
   taskId?: number | null; actionAttempts: number; noProgressObservations: number; lastObservation?: string | null
   pendingAction: boolean; reservedItems: Record<string, number>; lastProgress?: number | null; message: string
   rootYield: number; rootCraftAttempts: number
+  training?: CampaignTraining | null; phase: CampaignPhase; recipes: Record<string, CampaignRecipe>
+  materialCommitments: Record<string, number>; materialShortages: Record<string, number>
 }
 export interface CampaignExecutionState { runs: CampaignRun[] }
 export interface RateWindow { limit: number; windowMillis: number; used: number }

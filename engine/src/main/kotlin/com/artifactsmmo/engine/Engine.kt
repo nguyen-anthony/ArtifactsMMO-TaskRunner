@@ -31,6 +31,7 @@ import com.artifactsmmo.engine.progression.CampaignController
 import com.artifactsmmo.engine.progression.CampaignExecutor
 import com.artifactsmmo.engine.progression.SafeCampaignOps
 import com.artifactsmmo.engine.progression.CampaignBankGuard
+import com.artifactsmmo.engine.progression.CampaignCommitments
 import com.artifactsmmo.engine.queue.TaskQueue
 import com.artifactsmmo.engine.realtime.EventTaskProducer
 import com.artifactsmmo.engine.realtime.LegacyEventPlanner
@@ -93,7 +94,9 @@ class Engine(
         }, readCampaigns = { configs.campaignExecution().runs })
     }
     val progression by lazy { ProgressionService(configs, progressionReader::capture) }
-    val campaign by lazy { CampaignController(configs, queue, progressionReader::captureForExecution) }
+    private val campaignCommitments = CampaignCommitments(bankState.reservations)
+    val campaign by lazy { CampaignController(configs, queue, progressionReader::captureForExecution,
+        commitmentsChanged = campaignCommitments::changed) }
     private val campaignExecutor by lazy { CampaignExecutor(campaign, SafeCampaignOps(client, helper, configs, progressionReader::captureForExecution)) }
     private val fighting = FightingExecutor(helper)
     val gearOptimizer get() = fighting.gearOptimizer
@@ -123,7 +126,7 @@ class Engine(
             client.characters.getMyCharacters().map { c -> toolHolderOf(c) { contentCache.getItemOrNull(it) } }
         },
         tools = { contentCache.getItemsByType("weapon").filter { ToolEffects.skillOf(it) != null } },
-        bank = { bankState.snapshot.value },
+        bank = { bankState.availableFor(emptySet()) },
         onPlan = { helper.toolKitPlan = it },
         log = { logger.log(it) },
     )
@@ -211,7 +214,7 @@ class Engine(
     /** GE auto-claim of pending items + auto sell/buy rules (every 5 minutes). */
     val geAuto = GeAutoProducer(
         queue, configs,
-        bank = { bankState.snapshot.value },
+        bank = { bankState.availableFor(emptySet()) },
         pending = { helper.pendingItems() },
         orders = { code, type -> helper.geOrders(code, type) },
         myOrders = { code, type -> helper.geMyOrders(code, type) },
@@ -222,7 +225,7 @@ class Engine(
     /** Bank restock rules -> unassigned craft/gather tasks (every 3 minutes). */
     val thresholds = BankThresholdProducer(
         queue, configs,
-        bank = { bankState.snapshot.value },
+        bank = { bankState.availableFor(emptySet()) },
         itemOf = { contentCache.getItemOrNull(it) },
         resourcesDropping = { runCatching { contentCache.getResourcesByDrop(it) }.getOrDefault(emptyList()) },
         onReserves = { helper.bankReserves = it },
@@ -231,9 +234,9 @@ class Engine(
 
     @OptIn(kotlin.time.ExperimentalTime::class)
     suspend fun start() {
-        // Every engine consumer uses this shared BankService. Protect short-lived campaign
-        // withdrawal claims even from legacy consumers that don't plan around reservations.
-        client.bank.beforeWithdrawItems = CampaignBankGuard(client, bankState.reservations)::check
+        // Every engine consumer uses this shared BankService. Protect live campaign
+        // material/withdrawal claims even from consumers that don't plan around reservations.
+        client.bank.beforeWithdrawItems = CampaignBankGuard(client, bankState.reservations, campaign::yieldMaterials)::check
         val achievements = runCatching {
             client.account.getCompletedAchievementCodes(client.account.getMyDetails().username)
         }.getOrDefault(emptySet())
@@ -245,6 +248,7 @@ class Engine(
         MonsterProfileStore.load()
         TeleportPotionStore.load()
         characters = client.characters.getMyCharacters().map { it.name }
+        campaign.restoreCommitments()
 
         val log: (String) -> Unit = { logger.log(it) }
         events = EventTaskProducer(webSocket.messages, queue, configs,

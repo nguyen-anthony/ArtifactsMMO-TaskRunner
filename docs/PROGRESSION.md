@@ -1,6 +1,6 @@
 # Achievement progression campaign
 
-## Implemented milestones: dry-run planning, queue-aware refinement, bounded execution
+## Implemented milestones: dry-run planning, queue-aware refinement, bounded execution and specialist training
 
 Branch: `feature/achievement-progression`, based on `redesign-queue-infrastructure`.
 
@@ -85,18 +85,26 @@ chain. It is not a switch for autonomous seasonal completion.
 2. Select an incomplete gathering/crafting objective and its character. Start with
    one progress unit and a small action budget. The maximums are 25 objective units
    and 200 action attempts; moves and bank transfers count too.
-3. Check the acknowledgement and **Approve paused slice**. This creates one durable
+3. If the objective recipe is locked, separately enable **bounded specialist
+   training**, enter a reviewed training recipe code (the preview's `train_craft`
+   proposal is suggested), and set its craft-attempt cap. Otherwise leave training off.
+4. Check the acknowledgement and **Approve paused slice**. This creates one durable
    system task at priority 25, but it cannot run while paused.
-4. Inspect the approval/task link, then explicitly **Resume real execution**.
-5. Use **Refresh execution status** to inspect actual official progress/budget.
+5. Inspect the approval/task link, training recipe/skill target and remaining material
+   bill, then explicitly **Resume real execution**.
+6. Use **Refresh execution status** to inspect actual official progress/budget.
    Pause frees the character for other work. Stop cancels only this approval's
    linked task. No other tasks or producer settings are changed.
 
 Execution restrictions:
 
-- Ordinary gathering and already-unlocked, unconditional recipes only. The same
-  character must have every required skill; equipment skills still require the
-  configured equipment crafter. Training, dynamic helpers, conditional items and
+- Ordinary gathering and unconditional recipes only. By default all recipes must
+  already be unlocked. Separately approved training can raise the selected
+  specialist's root crafting skill to the objective recipe's unlock, using one
+  fixed, already-unlocked recipe, at most ten levels and 1–100 training craft
+  attempts. The training cap cannot exceed the overall action budget. Equipment
+  skills still require the configured equipment crafter. Other intermediate skills
+  and gathering levels must already qualify; dynamic helpers, conditional items and
   routes requiring transitions/potions are deferred.
 - Only standard, unconditioned destinations reachable on foot are allowed.
   There is no teleport, transition, NPC/GE, gold transfer, gear upgrade/equip,
@@ -116,8 +124,20 @@ Execution restrictions:
   progress increment and recipe yield. Even if stock changes, missing/delayed
   official credit cannot authorize extra root crafts after that cap; stop for
   reconciliation instead of blindly repeating an ambiguous craft.
+- Training crafts have their own durable, write-ahead cap. Actual official skill
+  levels and XP, not an estimated leveling bill, determine when to stop training
+  and begin objective crafting. Level jumps skip unnecessary remaining training.
+  Three training crafts with unchanged official level/XP stop even if inventory
+  changed, including when material sourcing occurs between crafts. Exhaustion stops
+  before sourcing another training batch. An ambiguous last craft consumes its
+  attempt; a fresh unlock observation may advance the chain without retraining.
+- Training recipes must remain XP-eligible through the requested unlock (using the
+  documented conservative XP window). This check does not promise that the batch
+  will earn enough XP. Unknown XP, recipe-contract changes, or lost role/skill
+  eligibility stop the slice. Recipe skill, level, ingredients and yield are frozen
+  at approval. Old approvals/clients do not gain training authority through defaults.
 - Three consecutive debited attempts without observable relevant stock, position
-  or objective-progress changes stop the slice. Rare-drop runs can hit this bound;
+  skill-XP or objective-progress changes stop the slice. Rare-drop runs can hit this bound;
   there is no automatic escalation/reapproval. Budget exhaustion, missing routes,
   skill/role changes and unknown state also stop for review.
 - Approvals expire after six hours. Paused approvals remain paused after restart;
@@ -142,15 +162,44 @@ approve again after reviewing fresh state. No automatic enqueue retry can create
 duplicate seasonal work. Normal task preemption/restart retains the same task/run
 identity; execution does not rely on the worker's approximate display counters.
 
-Withdrawal claims are just-in-time, not a reservation of an entire season bill.
-The intended withdrawal is recorded with the durable debit, then freshly granted
-in the shared in-memory ledger before the request. The shared BankService boundary
-checks campaign claims even for legacy consumers. Claims are released after an
-action or suspension; after restart, fresh stock is reconciled and reservations
-are re-acquired rather than assuming old stock is still owned. External game
-clients can still race a withdrawal; API rejection stops/reconciles safely, without
-a purchase fallback. This does not yet provide a fully transactional, account-wide
-material commitment ledger for all producers.
+The campaign now persists a **bounded remaining material bill**, not an entire
+season budget. It includes the maximum remaining approved training crafts and
+root achievement crafts. Recursive ingredient branches share one stock pool;
+intermediate recipe yields and inventory are accounted for without double-spending
+sibling inputs. Pending rewards and proposed output never become usable stock.
+Training output is not assumed to fund future crafts until it actually exists.
+Bills exceeding safe quantity/depth bounds fail closed.
+
+`materialCommitments` records only the bank-backed portion of that bill;
+`materialShortages` records remaining leaf shortages to gather. Both survive
+restart in the existing approval document. Paused approvals retain intent without
+holding stock. Each active observation re-plans against fresh physical stock,
+other claims and threshold floors, persists the bill, and installs it in the shared
+reservation ledger before debiting/dispatching an action. Bill claims stay active
+between steps. Pause, preemption, stop and completion release them without game
+cleanup; resume re-acquires from fresh state, not promised stock.
+
+Running intent is rehydrated against fresh stock before producers/workers start.
+A lost/partial response cannot resurrect consumed stock. A startup read failure or
+season/version change fails only that slice for review, not unrelated workers.
+Owner-managed bill claims are replaced by fresh reconciliation rather than expired
+by the legacy TTL or consumed by delayed/duplicate WebSocket withdrawal messages.
+They still expire with the six-hour approval if the worker never runs again.
+Newly queued restock, GE and toolkit work use reservation-aware bank availability;
+known competing work stops the campaign rather than cancelling user work.
+At the withdrawal boundary, higher-priority live work on another character pauses
+the campaign and releases its material claim before the competing check. Resuming
+that campaign again requires an explicit user control; the manual/event/raid task
+is not cancelled or reprioritized.
+
+The shared BankService boundary checks campaign claims even for legacy consumers.
+Item withdrawals serialize the check and POST within this process so concurrent
+consumers cannot independently pass against the same unreserved surplus. External
+game clients can still race a withdrawal; API rejection stops/reconciles safely,
+without a purchase fallback. This is durable **campaign** commitment intent integrated
+with the shared ledger, not a transactional persistent ownership ledger for every
+legacy task, external client or in-flight account action. Those broader guarantees
+remain future work.
 
 ### Safety boundary
 
@@ -229,7 +278,9 @@ Sources: [live API](https://api.artifactsmmo.com/),
 - `CampaignController.kt`: durable approval, task linkage, budgets, pause/resume/stop.
 - `CampaignExecutor.kt` / `SafeCampaignOps.kt`: worker-integrated, single-action,
   objective-aware execution with no unrestricted legacy crafting/navigation fallback.
-- `CampaignBankGuard.kt`: shared withdrawal-boundary enforcement for in-flight claims.
+- `CampaignMaterials.kt` / `CampaignCommitments.kt`: bounded recursive batch bills,
+  persistent commitment intent and lifecycle-managed live claims.
+- `CampaignBankGuard.kt`: shared withdrawal-boundary enforcement for campaign claims.
 - `ProgressionService.kt`: on-demand cache, failed-refresh handling and policy
   persistence through existing `config_entries` (`progression/default`). No
   database schema migration is needed for this preview milestone.
@@ -301,8 +352,9 @@ restart. Reopening rebuilds from game state rather than replaying stale proposal
 
 1. Review the refined dry run against the deployed account. Calibrate decisions
    and aggregate campaign demand where the review reveals gaps.
-2. Extend the bounded execution slice with validated conditional items/routes,
-   safe specialist training, coordinated helpers and a complete material ledger.
+2. Extend bounded specialist training to approved recipe ladders/multiple prerequisite
+   skills, validated conditional routes, and coordinated helpers. Campaign bills are
+   now persistent; fully transactional ownership for every legacy consumer remains future work.
 3. Expand from individual approvals to a tested multi-goal progression policy that
    works for fresh accounts and resumes mid-season without increasing authority silently.
 4. Add useful gear/XP routes, cook/alchemist supply demand and approved shared spending.
@@ -335,6 +387,12 @@ Execution tests cover paused-by-default approval, explicit resume, persisted bud
 debits, restart/ambiguous response reconciliation, official-progress stopping,
 no-progress bounds, pause/preemption without cleanup, manual task isolation,
 reservation conflicts, unsupported routes and HTTP action allowlisting with mocks.
+Specialist tests exercise fresh and mid-season gathering → intermediate crafting →
+training → achievement chains, observed multi-level unlocks, fixed recipe contracts,
+unknown XP/invalid training rejection, lost final training responses, craft/no-XP
+caps, worker preemption with durable counters, and cross-character priority yielding.
+Material tests cover shared inputs/yields, bounded quantities, JSON compatibility,
+active claims/restoration/release/expiry, late-log safety and serialized surplus checks.
 
 The domain/client/engine/server test command and frontend checks/build succeeded
 locally. Database-backed Testcontainers tests were skipped because no Docker

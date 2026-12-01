@@ -22,9 +22,11 @@ interface BankReserver {
  *   ([available]); everyone else sees the bank minus the claim.
  * - Withdrawals by a claiming character [consume] the claim (the bank snapshot itself drops
  *   through the same WebSocket log entry).
- * - Claims are released when their task leaves the worker, and expire after [ttlMillis]
+ * - Claims are released when their task leaves the worker, and normally expire after [ttlMillis]
  *   (tasks that never start, e.g. cancelled while pending). No DB table: a restart clears all
- *   claims, which only makes planning less conservative.
+ *   claims, which only makes planning less conservative. Campaign bills persist their intent
+ *   separately and restore it before producers start. Their owner-managed claims reconcile
+ *   explicitly (not through log deltas/legacy TTL), with an approval-specific expiry.
  */
 class BankReservations(
     private val ttlMillis: Long = DEFAULT_TTL_MILLIS,
@@ -35,6 +37,9 @@ class BankReservations(
         val characters: Set<String>,
         val items: Map<String, Int>,
         val createdAtMillis: Long,
+        /** Owner reconciles from fresh stock; logs/TTL must not consume a newly re-planned bill. */
+        val managed: Boolean = false,
+        val expiresAtMillis: Long? = null,
     )
 
     private val claims = LinkedHashMap<String, Claim>()
@@ -45,7 +50,8 @@ class BankReservations(
      * Replaces [owner]'s previous claim. Returns the granted quantities (may be partial).
      */
     @Synchronized
-    fun reserve(owner: String, characters: Set<String>, items: Map<String, Int>, bank: Map<String, Int>): Map<String, Int> {
+    fun reserve(owner: String, characters: Set<String>, items: Map<String, Int>, bank: Map<String, Int>, managed: Boolean = false,
+                expiresAtMillis: Long? = null): Map<String, Int> {
         prune()
         claims.remove(owner)
         val claimed = totals(claims.values)
@@ -54,7 +60,7 @@ class BankReservations(
             val grant = minOf(qty, free)
             if (grant > 0) code to grant else null
         }.toMap()
-        if (granted.isNotEmpty()) claims[owner] = Claim(owner, characters, granted, clock())
+        if (granted.isNotEmpty()) claims[owner] = Claim(owner, characters, granted, clock(), managed, expiresAtMillis)
         return granted
     }
 
@@ -74,7 +80,7 @@ class BankReservations(
     @Synchronized
     fun consume(character: String, items: Map<String, Int>) {
         val remaining = items.toMutableMap()
-        for (claim in claims.values.filter { character in it.characters }.toList()) {
+        for (claim in claims.values.filter { !it.managed && character in it.characters }.toList()) {
             val left = claim.items.toMutableMap()
             for ((code, want) in remaining) {
                 val have = left[code] ?: continue
@@ -96,8 +102,9 @@ class BankReservations(
     fun all(): List<Claim> { prune(); return claims.values.toList() }
 
     private fun prune() {
-        val cutoff = clock() - ttlMillis
-        claims.values.removeIf { it.createdAtMillis < cutoff }
+        val now = clock()
+        val cutoff = now - ttlMillis
+        claims.values.removeIf { it.expiresAtMillis?.let { expiry -> expiry <= now } == true || (!it.managed && it.createdAtMillis < cutoff) }
     }
 
     private fun totals(of: Collection<Claim>): Map<String, Int> {

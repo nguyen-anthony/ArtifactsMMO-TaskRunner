@@ -2,6 +2,7 @@ package com.artifactsmmo.engine.progression
 
 import com.artifactsmmo.domain.progression.CampaignRun
 import com.artifactsmmo.domain.progression.CampaignStatus
+import com.artifactsmmo.domain.progression.CampaignPhase
 import com.artifactsmmo.domain.task.TaskSpec
 import com.artifactsmmo.engine.worker.ExecContext
 import com.artifactsmmo.engine.worker.StepOutcome
@@ -17,14 +18,20 @@ data class CampaignAction(
     val y: Int = 0,
     val layer: String = "overworld",
     val bankStock: Map<String, Int> = emptyMap(),
+    val trainingCraft: Boolean = false,
 )
 
-data class CampaignInspection(val progress: Int, val signature: String, val action: CampaignAction? = null, val blocker: String? = null)
+data class CampaignInspection(
+    val progress: Int, val signature: String, val action: CampaignAction? = null, val blocker: String? = null,
+    val phase: CampaignPhase = CampaignPhase.SOURCING, val skillLevel: Int? = null, val skillXp: Int? = null,
+    val bill: CampaignMaterialBill? = null, val bankStock: Map<String, Int> = emptyMap(),
+)
 
 interface CampaignOps {
     suspend fun inspect(run: CampaignRun, taskId: Long): CampaignInspection
     suspend fun perform(run: CampaignRun, action: CampaignAction)
     fun release(taskId: Long)
+    fun afterStep(taskId: Long) = release(taskId)
 }
 
 class CampaignExecutor(private val controller: CampaignController, private val ops: CampaignOps) : TaskExecutor {
@@ -37,7 +44,7 @@ class CampaignExecutor(private val controller: CampaignController, private val o
         if (!controller.allowed(ctx.task)) return StepOutcome.Continue(5_000)
         try {
             val observed = ops.inspect(run, ctx.taskId)
-            run = controller.observe(id, observed.progress, observed.signature)
+            run = controller.observe(id, observed.progress, observed.signature, observed)
             if (observed.progress >= run.targetProgress) {
                 val message = "Verified official progress ${observed.progress}/${run.targetProgress}; bounded slice complete."
                 controller.finish(id, true, message)
@@ -46,6 +53,7 @@ class CampaignExecutor(private val controller: CampaignController, private val o
             val blocker = observed.blocker ?: when {
                 run.actionAttempts >= run.maxActions -> "Action budget exhausted; official goal not yet satisfied. Review before another slice."
                 run.noProgressObservations >= 3 -> "Three consecutive action attempts made no observable progress; stopped for review."
+                run.training?.noXpObservations?.let { it >= 3 } == true -> "Three training crafts made no official skill progress; stopped for review."
                 observed.action == null -> "No safe gathering/crafting step; stopped for review."
                 else -> null
             }
@@ -62,7 +70,7 @@ class CampaignExecutor(private val controller: CampaignController, private val o
             }
             val reserve = if (action.kind == "withdraw") action.items else emptyMap()
             // Write-ahead debit: an ambiguous response or process crash cannot restore this budget.
-            if (!controller.debit(id, ctx.task, reserve, rootCraft)) return StepOutcome.Continue(5_000)
+            if (!controller.debit(id, ctx.task, reserve, rootCraft, action.trainingCraft)) return StepOutcome.Continue(5_000)
             ctx.status("Campaign: ${action.kind} ${action.code}; attempt ${run.actionAttempts + 1}/${run.maxActions}")
             ops.perform(run, action)
             if (action.kind == "gather") ctx.state.gathers++
@@ -78,7 +86,7 @@ class CampaignExecutor(private val controller: CampaignController, private val o
             controller.finish(id, false, message)
             return StepOutcome.Fail(message)
         } finally {
-            ops.release(ctx.taskId)
+            ops.afterStep(ctx.taskId)
         }
     }
 
