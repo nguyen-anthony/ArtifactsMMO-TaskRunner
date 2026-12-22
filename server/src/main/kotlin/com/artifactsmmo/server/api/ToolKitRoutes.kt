@@ -2,6 +2,7 @@ package com.artifactsmmo.server.api
 
 import com.artifactsmmo.core.task.CleanupConfig
 import com.artifactsmmo.core.task.CleanupReport
+import com.artifactsmmo.core.task.DiscardConfig
 import com.artifactsmmo.core.task.FoodConfig
 import com.artifactsmmo.core.task.GearFocusConfig
 import com.artifactsmmo.core.task.TaskMasterConfig
@@ -48,6 +49,15 @@ fun Route.toolKitRoutes(b: ApiBackend) {
             call.respond(configs.gearFocus())
         }
     }
+    /** Account drop discard list (see DiscardConfig). */
+    route("/discard-config") {
+        get { call.respond(configs.discard()) }
+        put {
+            configs.putDiscard(call.receive<DiscardConfig>())
+            b.engine?.reloadDiscard()
+            call.respond(configs.discard())
+        }
+    }
     /** Task Master item tasks to cancel and re-roll (see TaskMasterConfig). */
     route("/task-master-config") {
         get { call.respond(configs.taskMaster()) }
@@ -55,6 +65,25 @@ fun Route.toolKitRoutes(b: ApiBackend) {
             configs.putTaskMaster(call.receive<TaskMasterConfig>())
             b.engine?.reloadTaskMaster()
             call.respond(configs.taskMaster())
+        }
+        // Every item task the Task Master can hand out (static game data, cached after the first load).
+        var itemTasks: List<ItemTaskDto>? = null
+        get("/tasks") {
+            val e = b.engine ?: return@get call.respond(HttpStatusCode.ServiceUnavailable, ApiError("engine not running"))
+            val cached = itemTasks ?: runCatching {
+                val out = mutableListOf<ItemTaskDto>()
+                var page = 1
+                while (true) {
+                    val p = e.client.tasks.getTasksList(page = page, size = 100)
+                    p.data.filter { it.type == "items" }
+                        .mapTo(out) { ItemTaskDto(it.code, it.level, it.skill, it.minQuantity, it.maxQuantity) }
+                    if (page >= (p.pages ?: 1)) break
+                    page++
+                }
+                out.sortedWith(compareBy({ it.level }, { it.code }))
+            }.getOrElse { return@get call.respond(HttpStatusCode.BadGateway, ApiError("task list failed: ${it.message}")) }
+            itemTasks = cached
+            call.respond(cached)
         }
     }
     /** Fight food sizing / heal timing (see FoodPlanner). */
@@ -102,6 +131,8 @@ fun Route.toolKitRoutes(b: ApiBackend) {
         }
     }
 }
+
+@Serializable data class ItemTaskDto(val code: String, val level: Int, val skill: String?, val minQuantity: Int, val maxQuantity: Int)
 
 @Serializable data class GeSaleDto(val price: Int, val quantity: Int, val soldAt: String)
 @Serializable data class GePriceDto(

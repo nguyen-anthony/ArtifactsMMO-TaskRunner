@@ -43,6 +43,8 @@ sealed class TaskType {
         val cookBeforeDeposit: Boolean = false,
         /** Stat to favour for non-tool gear; null = decide from the resource's drops. */
         val gearFocus: StatGearOptimizer.Focus? = null,
+        /** Items this task never discards, even when on the account discard list. */
+        val keepItems: List<String> = emptyList(),
     ) : TaskType()
 
     /** Fight monsters at a specific location. */
@@ -67,7 +69,11 @@ sealed class TaskType {
          * Fallback strategy for cookable drops not explicitly listed in [dropStrategies].
          * Defaults to BANK_RAW — drops are stored raw unless explicitly configured otherwise.
          */
-        val defaultDropStrategy: DropStrategy = DropStrategy.BANK_RAW
+        val defaultDropStrategy: DropStrategy = DropStrategy.BANK_RAW,
+        /** Drops this task deletes instead of banking (on top of the account discard list). */
+        val discardItems: List<String> = emptyList(),
+        /** Drops this task always keeps, even when on the account discard list. */
+        val keepItems: List<String> = emptyList(),
     ) : TaskType()
 
     /** Fight a boss monster cooperatively. Initiator fires the fight; participants await the rendezvous. */
@@ -120,7 +126,8 @@ sealed class TaskType {
         val itemName: String,
         val mode: CraftMode,
         val targetQuantity: Int = 0,
-        val craftedSoFar: Int = 0
+        val craftedSoFar: Int = 0,
+        val enhancedRecycle: Boolean = false,
     ) : TaskType()
 
     /** Run tasks from an NPC task master (items or monsters). */
@@ -152,6 +159,29 @@ sealed class TaskType {
         val quantity: Int,
         /** Items deleted by earlier batches (checkpointed via the recycled counter). */
         val deletedSoFar: Int = 0,
+    ) : TaskType()
+
+    /** Quick task: withdraw a consumable from the bank and use it, in batches. */
+    data class BankUse(
+        val itemCode: String,
+        val itemName: String,
+        val quantity: Int,
+        /** Items used by earlier batches (checkpointed via the recycled counter). */
+        val usedSoFar: Int = 0,
+    ) : TaskType()
+
+    /** Quick task: buy bank expansions one at a time (checkpointed via the recycled counter). */
+    data class BankExpand(
+        val count: Int,
+        val maxCost: Int = 0,
+        val boughtSoFar: Int = 0,
+    ) : TaskType()
+
+    /** Quick task: exchange tasks coins at a Task Master (checkpointed via the recycled counter). */
+    data class TaskExchange(
+        val count: Int,
+        val keepCoins: Int = 0,
+        val exchangedSoFar: Int = 0,
     ) : TaskType()
 
     /** Quick task: deposit a specific item from inventory to the bank. */
@@ -223,7 +253,9 @@ sealed class TaskType {
         val equipActions: List<ActionHelper.EquipAction> = emptyList(),
         val utilityActions: List<GearOptimizer.UtilityEquipAction> = emptyList(),
         val dropStrategies: Map<String, DropStrategy> = emptyMap(),
-        val defaultDropStrategy: DropStrategy = DropStrategy.BANK_RAW
+        val defaultDropStrategy: DropStrategy = DropStrategy.BANK_RAW,
+        val discardItems: List<String> = emptyList(),
+        val keepItems: List<String> = emptyList(),
     ) : TaskType()
 }
 

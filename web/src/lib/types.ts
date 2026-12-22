@@ -27,13 +27,17 @@ export interface EventMap { x: number; y: number; layer: string }
 export type DropStrategy = 'COOK_AND_USE' | 'COOK_AND_BANK' | 'BANK_RAW'
 
 export type TaskSpec =
-  | { kind: 'gather'; skill: string; resourceCode: string; resourceName?: string; targetItemCode?: string; cookBeforeDeposit?: boolean; gearFocus?: GearFocus }
-  | { kind: 'fight'; monsterCode: string; monsterName?: string; equip?: EquipPlan[]; utilities?: UtilityPlan[]; loadoutOptimized?: boolean; defaultDropStrategy?: DropStrategy }
-  | { kind: 'craft'; skill: string; itemCode: string; itemName?: string; mode: 'RECYCLE' | 'BANK'; targetQuantity?: number }
+  | { kind: 'campaign_run'; runId: string; helperId?: string | null }
+  | { kind: 'gather'; skill: string; resourceCode: string; resourceName?: string; targetItemCode?: string; cookBeforeDeposit?: boolean; gearFocus?: GearFocus; keepItems?: string[] }
+  | { kind: 'fight'; monsterCode: string; monsterName?: string; equip?: EquipPlan[]; utilities?: UtilityPlan[]; loadoutOptimized?: boolean; defaultDropStrategy?: DropStrategy; discardItems?: string[]; keepItems?: string[] }
+  | { kind: 'craft'; skill: string; itemCode: string; itemName?: string; mode: 'RECYCLE' | 'BANK'; targetQuantity?: number; enhancedRecycle?: boolean }
   | { kind: 'task_master'; taskType: 'items' | 'monsters' }
   | { kind: 'bank_withdraw'; itemCode: string; quantity: number }
   | { kind: 'bank_recycle'; itemCode: string; quantity: number; craftSkill: string; itemName?: string }
   | { kind: 'bank_delete'; itemCode: string; quantity: number; itemName?: string }
+  | { kind: 'bank_use'; itemCode: string; quantity: number; itemName?: string }
+  | { kind: 'bank_expand'; count: number; maxCost?: number }
+  | { kind: 'task_exchange'; count: number; keepCoins?: number }
   | { kind: 'inventory_deposit'; itemCode: string; quantity: number }
   | { kind: 'inventory_recycle'; itemCode: string; quantity: number; craftSkill: string }
   | { kind: 'bulk_bank_withdraw'; items: ItemQty[] }
@@ -46,7 +50,7 @@ export type TaskSpec =
   | { kind: 'boss_fight'; monsterCode: string; monsterName?: string; plans?: Record<string, MemberPlan>; raidCode?: string; eventCode?: string; eventMap?: EventMap }
   | { kind: 'event_gather'; eventCode: string; resourceCode: string; skill: string; map: EventMap }
   | { kind: 'event_npc'; eventCode: string; npcCode: string; map: EventMap; sell?: ItemQty[]; buy?: ItemQty[]; npcName?: string }
-  | { kind: 'event_fight'; eventCode: string; monsterCode: string; map: EventMap; monsterName?: string; equip?: EquipPlan[]; utilities?: UtilityPlan[] }
+  | { kind: 'event_fight'; eventCode: string; monsterCode: string; map: EventMap; monsterName?: string; equip?: EquipPlan[]; utilities?: UtilityPlan[]; discardItems?: string[]; keepItems?: string[] }
   | { kind: 'daily_offering'; categories?: string[]; offeringId?: string | null }
   | { kind: 'toolkit_sync' }
   /** Sell from the bank on the GE. price = fixed price, or the floor when undercut is on. */
@@ -129,12 +133,107 @@ export interface CharacterProfile {
 
 export interface LogLine { timestampMillis: number; character?: string; message: string }
 export interface Me { loggedIn: boolean; engineRunning: boolean; paused?: string }
+
+/** Domain progression models. This milestone is preview-only; it has no executable task payload. */
+export interface ProgressionConfig {
+  enabled: boolean
+  equipmentCrafter: string | null
+  leadCook: string | null
+  leadAlchemist: string | null
+  excludedCharacters: string[]
+  levelSpread: number
+}
+export type ProgressionGoalStatus = 'COMPLETE' | 'PROPOSED' | 'BLOCKED' | 'WAITING_EVENT' | 'WAITING_WORK' | 'NEEDS_REVIEW' | 'UNKNOWN'
+export type ProgressionBlocker = 'ROLE' | 'SKILL' | 'MATERIALS' | 'EXISTING_WORK' | 'CHARACTER_ALLOCATION' | 'EVENT' | 'SAFETY_REVIEW' | 'UNKNOWN_DATA'
+export interface ProgressionMaterial {
+  code: string; required: number; bankAvailable: number; inventoryAvailable: number; bankReserved: number; shortage: number
+  pending: number; producingTaskIds: number[]; consumingTaskIds: number[]
+}
+export interface ProgressionDependency {
+  action: string; code: string; quantity?: number | null; skill?: string | null; targetLevel?: number | null; detail: string
+}
+export interface ProgressionExistingWork {
+  taskId: number; type: string; source: string; status: string; priority: number; character?: string | null; code?: string | null
+  notBeforeMillis?: number | null; expiresAtMillis?: number | null; understood: boolean
+}
+export interface ProgressionOfferingPreview {
+  character: string; date: string; expiresAtMillis: number; category: string; offeringId: string; accepted: boolean
+  status: ProgressionGoalStatus; material: ProgressionMaterial; favorType: string; favorCode: string; goalIds: string[]
+  existingTaskIds: number[]; detail: string
+}
+export interface ProgressionEventWindow {
+  code: string; name: string; contentCode: string; contentType: string; expiresAtMillis?: number | null
+}
+export interface ProgressionCharacter {
+  name: string; levels: Record<string, number>; xp: Record<string, number>
+  inventory: Record<string, number>; equipped: Record<string, number>
+  enabled: boolean; allowedTypes?: string[] | null
+  currentTaskId?: number | null; currentTaskType?: string | null; currentTaskPriority?: number | null
+}
+export interface ProgressionGoal {
+  id: string; achievementCode: string; achievementName: string; points: number
+  type: string; target?: string | null; total: number; progress?: number | null; remaining?: number | null
+  owned: number; status: ProgressionGoalStatus; detail: string
+  blockers: ProgressionBlocker[]; materials: ProgressionMaterial[]; dependencies: ProgressionDependency[]; existingTaskIds: number[]
+  materialCharacter?: string | null
+}
+export interface ProgressionRecommendation {
+  character?: string | null; action: string; code: string; skill?: string | null
+  quantity?: number | null; targetLevel?: number | null; goalIds: string[]; reason: string
+  prerequisites: string[]; priority: number; status: ProgressionGoalStatus
+  quantityTarget?: string | null
+  materials: ProgressionMaterial[]; existingTaskIds: number[]; blockers: ProgressionBlocker[]
+  requiresActionCredit: boolean
+}
+export interface ProgressionPlan {
+  computedAtMillis: number; seasonNumber: number; seasonName: string; gameVersion: string
+  points: number; totalPoints: number; completedAchievements: number; totalAchievements: number; finished: boolean
+  characters: ProgressionCharacter[]; goals: ProgressionGoal[]; recommendations: ProgressionRecommendation[]
+  bankSlots: number; bankUsedSlots: number; bankGold: number; nextExpansionCost: number; warnings: string[]; mode: 'dry_run'
+  existingWork: ProgressionExistingWork[]; queueCoverageComplete: boolean; offerings: ProgressionOfferingPreview[]; activeEvents: ProgressionEventWindow[]
+}
+export interface ProgressionState {
+  config: ProgressionConfig; plan?: ProgressionPlan | null; lastAttemptAtMillis?: number | null
+  lastError?: string | null; stale: boolean; refreshAfterMillis?: number | null
+}
+export type CampaignStatus = 'PAUSED' | 'RUNNING' | 'COMPLETED' | 'FAILED'
+export interface CampaignStartRequest {
+  goalId: string; character: string; previewCapturedAtMillis: number; progressUnits: number; maxActions: number; acknowledgeExecution: boolean
+  trainingRecipeCode?: string | null; maxTrainingCrafts?: number
+  helpers?: CampaignHelperRequest[]
+}
+export interface CampaignHelperRequest { character: string; itemCode: string; quantity: number; maxActions: number }
+export interface CampaignDelivery { quantity: number; inventoryBefore: number; bankBefore: number; attempt: number }
+export interface CampaignHelper extends CampaignHelperRequest {
+  id: string; allowedItems: string[]; allowedResources: string[]; taskId?: number | null; status: 'PENDING' | 'DELIVERED'
+  deliveredUnits: number; baselineInventory?: number | null; actionAttempts: number; craftAttempts: number; pendingAction: boolean
+  pendingDelivery?: CampaignDelivery | null; lastObservation?: string | null; noProgressObservations: number
+  materialCommitments: Record<string, number>; materialShortages: Record<string, number>
+}
+export interface CampaignTraining {
+  recipeCode: string; skill: string; baselineLevel: number; targetLevel: number; maxCrafts: number; craftAttempts: number
+  lastLevel?: number | null; lastXp?: number | null; pendingCraft: boolean; noXpObservations: number
+}
+export type CampaignPhase = 'WAITING_HELPERS' | 'SOURCING' | 'TRAINING' | 'OBJECTIVE' | 'VERIFYING'
+export interface CampaignRecipe { skill: string; level: number; yield: number; ingredients: Record<string, number> }
+export interface CampaignRun {
+  id: string; goalId: string; season: number; gameVersion: string; achievement: string; objectiveType: string; target: string
+  objectiveTotal: number; baselineProgress: number; targetProgress: number; character: string; maxActions: number
+  allowedItems: string[]; allowedResources: string[]; createdAtMillis: number; expiresAtMillis: number; status: CampaignStatus
+  taskId?: number | null; actionAttempts: number; noProgressObservations: number; lastObservation?: string | null
+  pendingAction: boolean; reservedItems: Record<string, number>; lastProgress?: number | null; message: string
+  rootYield: number; rootCraftAttempts: number
+  training?: CampaignTraining | null; phase: CampaignPhase; recipes: Record<string, CampaignRecipe>
+  materialCommitments: Record<string, number>; materialShortages: Record<string, number>
+  helpers: CampaignHelper[]
+}
+export interface CampaignExecutionState { runs: CampaignRun[] }
 export interface RateWindow { limit: number; windowMillis: number; used: number }
 
 export interface Catalog {
   // `reachable`: at least one tile the account can get to (achievement-locked areas and
   // event-only spawns are false).
-  monsters: { code: string; name: string; level: number; type: string; reachable: boolean }[]
+  monsters: { code: string; name: string; level: number; type: string; reachable: boolean; drops?: string[] }[]
   resources: { code: string; name: string; skill: string; level: number; reachable: boolean }[]
   items: { code: string; name: string; level: number; type: string; craftSkill?: string }[]
   /** `contentType`: what the event spawns ('monster' | 'resource' | 'npc'). */
@@ -161,14 +260,16 @@ export interface GearFocusConfig { prospectFor: string[] }
 
 /** Mirrors engine `TaskMasterConfig` (config kind `task_master`): item tasks to cancel and re-roll. */
 export interface TaskMasterConfig { skipItems: string[]; skipIngredients: boolean }
+/** Mirrors engine `DiscardConfig` (config kind `discard`): drops deleted instead of banked. */
+export interface DiscardConfig { items: string[]; fights: boolean; gathering: boolean }
+/** One item task the Task Master can hand out (GET /api/task-master-config/tasks). */
+export interface ItemTaskDef { code: string; level: number; skill: string | null; minQuantity: number; maxQuantity: number }
 /** Mirrors engine `FoodConfig` (config kind `food`, key `default`). maxFood 0 = no cap. */
 export interface FoodConfig {
   adaptive: boolean
   lootReserveFights: number
   minFood: number
   maxFood: number
-  /** Food carried for this many fights when food runs out before loot room (0 = fill the room). */
-  fightsPerTrip: number
   healSafety: number
   restWhenCheaper: boolean
 }
@@ -201,6 +302,7 @@ export interface CleanupConfig {
   types: string[]
   spares: number
   lookaheadLevels: number
+  outlevelMargin: number
   keep: string[]
   protectIngredients: boolean
   protectLoadouts: boolean

@@ -203,10 +203,13 @@ class FightingExecutor(private val helper: ActionHelper) {
         // Discover cookable drops for this monster (cached after first call), split by strategy
         val drops = dropLists(task, getCookableDrops(task.monsterCode, char))
 
-        // Check if inventory is full
+        // Check if inventory is full: delete discarded drops in place first; bank only if still crowded
         if (helper.isInventoryFull(char)) {
-            onStatus("Inventory full, handling...")
-            return handleFullInventory(characterName, task.monsterCode, drops, onStatus)
+            char = helper.discardFromInventory(characterName, char, drops.discard, onStatus)
+            if (helper.isInventoryFull(char, DropDiscard.RESUME_BELOW)) {
+                onStatus("Inventory full, handling...")
+                return handleFullInventory(characterName, task.monsterCode, drops, onStatus)
+            }
         }
 
         // Heal once HP is down to what the next fight could cost (legacy: below 90%).
@@ -220,7 +223,7 @@ class FightingExecutor(private val helper: ActionHelper) {
 
         // Find monster location and move there (handles underground/interior transitions)
         val monsterMap = helper.findNearest(char, "monster", task.monsterCode)
-            ?: return StepResult.Error("No ${task.monsterCode} locations found on map")
+            ?: return helper.locationMissing("monster", task.monsterCode)
 
         if (!helper.isAt(char, monsterMap.x, monsterMap.y) || char.layer != monsterMap.layer) {
             onStatus("Moving to ${task.monsterName}...")
@@ -356,6 +359,8 @@ class FightingExecutor(private val helper: ActionHelper) {
         val cookAndBank: List<ActionHelper.CookableDropInfo>,
         val bankRaw: List<ActionHelper.CookableDropInfo>,
         val foodCodes: Set<String>,
+        /** Drops deleted instead of banked (account list + task discards - task keeps). */
+        val discard: Set<String> = emptySet(),
     )
 
     private fun dropLists(task: TaskType.Fight, allCookableDrops: List<ActionHelper.CookableDropInfo>): DropLists {
@@ -366,6 +371,7 @@ class FightingExecutor(private val helper: ActionHelper) {
             byStrategy[DropStrategy.COOK_AND_BANK].orEmpty(),
             byStrategy[DropStrategy.BANK_RAW].orEmpty(),
             buildFoodCodes(cookAndUse),
+            DropDiscard.codes(helper.discardConfig, gathering = false, task.discardItems, task.keepItems),
         )
     }
 
@@ -381,6 +387,33 @@ class FightingExecutor(private val helper: ActionHelper) {
     ): StepResult {
         val drops = dropLists(task, getCookableDrops(task.monsterCode, char))
         return handleHealing(characterName, char, task.monsterCode, drops, onStatus)
+    }
+
+    /** Event fights share the regular heal timing (learned per character and monster). */
+    internal fun eventShouldHeal(characterName: String, monsterCode: String, char: com.artifactsmmo.client.models.Character): Boolean =
+        FoodPlanner.shouldHeal(char.hp, char.maxHp, fightRates.get(characterName, monsterCode), helper.foodConfig)
+            ?: !CharacterUtils.hasEnoughHP(char, FoodPlanner.LEGACY_HEAL_BELOW)
+
+    /** Delete this fight's discarded drops from inventory (event fights call this on a full inventory). */
+    internal suspend fun discardDrops(
+        characterName: String,
+        char: com.artifactsmmo.client.models.Character,
+        task: TaskType.Fight,
+        onStatus: (String) -> Unit,
+    ): com.artifactsmmo.client.models.Character = helper.discardFromInventory(
+        characterName, char,
+        DropDiscard.codes(helper.discardConfig, gathering = false, task.discardItems, task.keepItems), onStatus,
+    )
+
+    /** Event fights' full-inventory handling: cook drops, deposit loot, top food up to target. */
+    internal suspend fun handleEventFullInventory(
+        characterName: String,
+        char: com.artifactsmmo.client.models.Character,
+        task: TaskType.Fight,
+        onStatus: (String) -> Unit
+    ): StepResult {
+        val drops = dropLists(task, getCookableDrops(task.monsterCode, char))
+        return handleFullInventory(characterName, task.monsterCode, drops, onStatus)
     }
 
     /** Heal per unit when [code] is food this character may eat in combat, else null. */
@@ -557,6 +590,8 @@ class FightingExecutor(private val helper: ActionHelper) {
         onStatus: (String) -> Unit,
     ): com.artifactsmmo.client.models.Character {
         var char = helper.refreshCharacter(characterName)
+        // Discarded drops are deleted, never deposited.
+        char = helper.discardFromInventory(characterName, char, drops.discard, onStatus)
         val plan = planDeposit(characterName, monsterCode, char, drops)
         if (plan.deposits.isNotEmpty()) {
             onStatus("Banking ${plan.deposits.sumOf { it.quantity }} items...")
@@ -705,7 +740,7 @@ class FightingExecutor(private val helper: ActionHelper) {
         val protectedCodes = task.reservePotions.keys + setOfNotNull(task.foodCode) +
             plannedUtilities.map { it.itemCode } + TeleportAdvisor.RETURN_POTION_PREFERENCE
         val nonProtectedUsed = char.inventory
-            .filter { it.quantity > 0 && it.code !in protectedCodes }
+            .filter { it.quantity > 0 && it.code !in protectedCodes && !helper.isTool(it.code) }
             .sumOf { it.quantity }
         val totalUsed = char.inventory.filter { it.quantity > 0 }.sumOf { it.quantity }
         val inventoryFull = totalUsed >= char.inventoryMaxItems && nonProtectedUsed > 0
@@ -793,7 +828,8 @@ class FightingExecutor(private val helper: ActionHelper) {
 
         // Navigate to boss tile
         val monsterMap = bossTile(char, task)
-            ?: return StepResult.Error("No ${task.raidCode ?: task.monsterCode} locations found on map")
+            ?: return if (task.raidCode != null) helper.locationMissing("raid", task.raidCode)
+            else helper.locationMissing("monster", task.monsterCode)
 
         if (!helper.isAt(char, monsterMap.x, monsterMap.y) || char.layer != monsterMap.layer) {
             onStatus("Moving to ${task.monsterName}...")
@@ -920,7 +956,8 @@ class FightingExecutor(private val helper: ActionHelper) {
             return false
         }
 
-        // 1. Deposit all loot — keep reserve potions, planned utility potions, food, and keys
+        // 1. Deposit all loot — keep reserve potions, planned utility potions, food, keys and
+        //    the tool kit (banking tools here just makes the tool-kit sync fetch them back)
         val keepCodes = task.reservePotions.keys +
             task.utilityActions.filter { it.quantity > 0 }.map { it.itemCode } +
             setOfNotNull(task.foodCode) +
@@ -928,7 +965,7 @@ class FightingExecutor(private val helper: ActionHelper) {
             task.spareKeys.keys +
             TeleportAdvisor.RETURN_POTION_PREFERENCE
         val lootToDeposit = char.inventory
-            .filter { it.quantity > 0 && it.code !in keepCodes }
+            .filter { it.quantity > 0 && it.code !in keepCodes && !helper.isTool(it.code) }
             .map { com.artifactsmmo.client.models.SimpleItem(it.code, it.quantity) }
         if (lootToDeposit.isNotEmpty()) {
             onStatus("Depositing ${lootToDeposit.sumOf { it.quantity }} loot items...")

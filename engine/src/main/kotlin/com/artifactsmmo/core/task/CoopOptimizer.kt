@@ -25,6 +25,9 @@ import com.artifactsmmo.client.models.Monster
  *    heal + damage; only potions relevant to the boss's attack elements / the planned
  *    weapon's elements are considered. Losing teams are ranked by the boss HP they leave.
  *  - **Final validation**: one coop sim reports the optimized team win rate for display.
+ *  - **No combat XP** (every member ≥10 levels above the boss, or level 50): drops are the
+ *    point, so damage is weighted by each member's prospecting drop multiplier in the beam,
+ *    the team ranking and the finals (turns per drop); wisdom no longer breaks ties.
  *
  * @see ActionHelper.simulateCoopFight
  */
@@ -73,13 +76,15 @@ class CoopOptimizer(
         val effectiveHp: Double = 0.0,
         val maxHp: Int = 0,
         val selfHealPerTurn: Double = 0.0,
-        val allyHealPercentPerTurn: Double = 0.0
+        val allyHealPercentPerTurn: Double = 0.0,
+        val dropMultiplier: Double = 1.0,
     ) {
         fun toTeamCandidate(name: String) = TeamLoadoutCandidate(
             characterName = name, value = pick, bankDemand = bankDemand,
             heuristicScore = heuristicScore, threat = projectedThreat, stableKey = stableKey,
             expectedDamage = expectedDamage, effectiveHp = effectiveHp, maxHp = maxHp,
-            selfHealPerTurn = selfHealPerTurn, allyHealPercentPerTurn = allyHealPercentPerTurn
+            selfHealPerTurn = selfHealPerTurn, allyHealPercentPerTurn = allyHealPercentPerTurn,
+            dropMultiplier = dropMultiplier,
         )
     }
 
@@ -173,9 +178,20 @@ class CoopOptimizer(
         const val TEAM_GEAR_API_FINALISTS = 6
         /** Boss-HP-left difference (fraction of max) that counts as a real gap between two losing teams. */
         const val LOSS_BOSS_HP_EPSILON = 0.02
-
+        /** Damage-dealt difference (relative) that separates losing teams when 2% of boss HP is too coarse (raids). */
+        const val LOSS_DAMAGE_RELATIVE_TOLERANCE = 0.05
         /** Boss threat tie → lowest max HP; berserk is assumed active for this share of the fight (its last 25% HP). */
         const val BERSERK_FIGHT_SHARE = 0.25
+        /** Raid fights count as won when the party survives this many turns (or kills the boss). */
+        const val RAID_TURN_LIMIT = 100
+        /** Turns-survived difference that separates two losing raid teams. */
+        const val RAID_LOSS_TURNS_EPSILON = 1.0
+
+        fun isRaidBoss(monster: Monster): Boolean = monster.type == "raid_boss"
+
+        /** Boss rounds (each member and the boss act once) in a full raid fight of [partySize] characters. */
+        fun raidRoundCap(partySize: Int): Double = RAID_TURN_LIMIT.toDouble() / (partySize.coerceAtLeast(1) + 1)
+
         /** Healing never cuts incoming damage below this fraction (keeps survival turns finite and conservative). */
         const val MIN_NET_INCOMING_FRACTION = 0.1
 
@@ -245,11 +261,26 @@ class CoopOptimizer(
          * / summed team damage) rank above all others and are ordered by total damage; the
          * rest are ordered by how close the tank gets to outlasting it.
          */
-        internal fun teamGearScore(tankEffectiveHp: Double, teamDamage: Double, monsterHp: Double): Double {
-            val killTurns = monsterHp / teamDamage.coerceAtLeast(1.0)
-            return if (tankEffectiveHp >= killTurns) SURVIVING_TEAM_BONUS + teamDamage
+        internal fun teamGearScore(
+            tankEffectiveHp: Double,
+            teamDamage: Double,
+            monsterHp: Double,
+            dropMultiplier: Double = 1.0,
+            /** Raids: the fight ends (as a win) after this many boss rounds, so surviving that long is enough. */
+            roundCap: Double = Double.MAX_VALUE,
+        ): Double {
+            val killTurns = minOf(monsterHp / teamDamage.coerceAtLeast(1.0), roundCap)
+            // Among surviving teams, kills/sec ∝ team damage; with no combat XP, drops/sec ∝ that × drop multiplier.
+            return if (tankEffectiveHp >= killTurns) SURVIVING_TEAM_BONUS + teamDamage * dropMultiplier
                    else tankEffectiveHp / killTurns.coerceAtLeast(1e-9) * 1000.0
         }
+
+        /**
+         * Average drop multiplier of a team: members that earn no combat XP count
+         * [GearOptimizer.dropMultiplier] of their prospecting, members still earning XP count 1.0.
+         */
+        internal fun teamDropMultiplier(members: Collection<TeamLoadoutCandidate<*>>): Double =
+            if (members.isEmpty()) 1.0 else members.sumOf { it.dropMultiplier } / members.size
 
         /**
          * How much [item] helps in this fight, or null if it can't help at all:
@@ -355,12 +386,16 @@ class CoopOptimizer(
         // The team is judged on whoever the boss will actually attack (highest threat, ties ->
         // lowest max HP ? not necessarily the designated tank), with that character's healing
         // (own rune/lifesteal + allies' healing auras) and the boss's own healing/berserk.
+        val raid = isRaidBoss(monster)
+        val roundCap = if (raid) raidRoundCap(participantNames.size) else Double.MAX_VALUE
         val teamScore: (Map<String, TeamLoadoutCandidate<GearPickResult>>) -> Double = { team ->
             val target = TeamLoadoutAllocator.predictedTarget(team)?.let { team[it] }
             teamGearScore(
                 tankEffectiveHp = target?.let { sustainedSurvivalTurns(it, team.values, monster) } ?: 0.0,
                 teamDamage = netTeamDamage(team.values.sumOf { it.expectedDamage }, monster),
-                monsterHp = monster.hp.toDouble()
+                monsterHp = monster.hp.toDouble(),
+                dropMultiplier = teamDropMultiplier(team.values),
+                roundCap = roundCap,
             )
         }
         val greedyTeam = sharedClaimGreedyTeam(tankName, participantOrder, chars, monster, bankReserved, teamScore)
@@ -466,7 +501,7 @@ class CoopOptimizer(
             val score = simToCoopScore(loadouts, monsterCode, precomputed = sim)
             println("CoopOptimizer: $label — threatViolation=${team.threatViolation} " +
                 "heuristic=${"%.1f".format(team.heuristicScore)} winRate=${(sim.winrate * 100).toInt()}% (no potions)" +
-                (if (score.lossBossHpRemaining > 0) ", boss HP left in losses ${(score.lossBossHpRemaining * 100).toInt()}%" else ""))
+                (if (score.lossBossHpRemaining > 0) ", boss HP left in losses ${(score.lossBossHpRemaining * 100).toInt()}%, ${score.lossTurns.toInt()} turns survived" else ""))
             simulated += Finalist(team, label, sim, score)
         }
         val anyWinsWithoutPotions = simulated.any { it.score.winRate >= HIGH_WIN_RATE_THRESHOLD }
@@ -479,7 +514,7 @@ class CoopOptimizer(
             println("CoopOptimizer: ${finalist.label} with utilities " +
                 utilities.entries.joinToString("; ") { (n, u) -> "$n=${u.values.joinToString(",") { it.first }.ifEmpty { "-" }}" } +
                 " — winRate=${(score.winRate * 100).toInt()}%" +
-                (if (score.lossBossHpRemaining > 0) ", boss HP left in losses ${(score.lossBossHpRemaining * 100).toInt()}%" else ""))
+                (if (score.lossBossHpRemaining > 0) ", boss HP left in losses ${(score.lossBossHpRemaining * 100).toInt()}%, ${score.lossTurns.toInt()} turns survived" else ""))
             UtilitySeed(utilities, committedBank, score)
         }
         val choice = chooseGearFinalist(simulated.map { it.score }, seeded.map { it?.score })
@@ -890,6 +925,11 @@ class CoopOptimizer(
         // carry threat. The tank gets the opposite: a variant that actively seeks threat,
         // in case its best-stat item doesn't.
         candidates += pickBestGearHeuristic(char, monster, role, avoidThreat = role == Role.SUPPORT, seekThreat = role == Role.TANK, partySize = partySize)
+        // No combat XP: the beam weighs prospecting; keep the pure-damage pick as a candidate
+        // too, so the simulated finals can fall back to it if prospecting gear costs wins.
+        if (!isRaidBoss(monster) && GearOptimizer.noCombatXp(char.level, monster.level)) {
+            candidates += pickBestGearHeuristic(char, monster, role, partySize = partySize, dropFocus = false)
+        }
 
         val scarceBankCodes = bankDemandForLoadout(char, unrestricted.targetLoadout).keys.sorted()
         for (code in scarceBankCodes) {
@@ -964,6 +1004,9 @@ class CoopOptimizer(
         val selfHealPerTurn = effect("healing") / 100.0 / 3.0 * stats.maxHp +
             effect("lifesteal") / 100.0 * stats.criticalStrike.coerceIn(0, 100) / 100.0 * loadout.expectedDamage
         val allyHealPercentPerTurn = effect("healing_aura") / 2.0
+        // Raid rewards don't scale with prospecting; only surviving the turn limit matters.
+        val dropFocus = !isRaidBoss(monster) && GearOptimizer.noCombatXp(char.level, monster.level)
+        val dropMultiplier = if (dropFocus) GearOptimizer.dropMultiplier(stats.prospecting) else 1.0
         val candidate = CoopGearCandidate(
             pick = executablePick,
             bankDemand = bankDemandForLoadout(char, pick.targetLoadout),
@@ -974,18 +1017,22 @@ class CoopOptimizer(
             effectiveHp = loadout.effectiveHp,
             maxHp = stats.maxHp,
             selfHealPerTurn = selfHealPerTurn,
-            allyHealPercentPerTurn = allyHealPercentPerTurn
+            allyHealPercentPerTurn = allyHealPercentPerTurn,
+            dropMultiplier = dropMultiplier,
         )
         // Per-character ranking (candidate pruning): supports by damage; the tank by whether it
         // outlasts (with its own healing) a team of [partySize] dealing comparable damage, then by damage.
+        // With no combat XP, damage is weighted by the drop multiplier (drops per second).
         val heuristic = when (role) {
-            Role.SUPPORT -> loadout.expectedDamage
+            Role.SUPPORT -> loadout.expectedDamage * dropMultiplier
             Role.TANK -> {
                 val self = candidate.toTeamCandidate(char.name)
                 teamGearScore(
                     sustainedSurvivalTurns(self, listOf(self), monster),
                     netTeamDamage(loadout.expectedDamage * partySize, monster),
-                    monster.hp.toDouble()
+                    monster.hp.toDouble(),
+                    dropMultiplier,
+                    roundCap = if (isRaidBoss(monster)) raidRoundCap(partySize) else Double.MAX_VALUE,
                 )
             }
         }
@@ -1074,11 +1121,16 @@ class CoopOptimizer(
         /** Tank variant: break ties in favor of the higher-threat item. */
         seekThreat: Boolean = false,
         partySize: Int = 3,
+        /** Null = automatic (no combat XP from this boss → weigh prospecting; never for raids). */
+        dropFocus: Boolean? = null,
     ): GearPickResult {
         // Whole-loadout search (combines elements across slots — a fire weapon pairs with
         // fire armor instead of each slot being scored alone) — see GearOptimizer.searchCoopLoadout.
+        val raid = isRaidBoss(monster)
         val coopLoadout = gearOptimizer.searchCoopLoadout(
-            char, monster, role, claimedGear, excludedBankCodes, allowBank, partySize, excludeThreat = avoidThreat
+            char, monster, role, claimedGear, excludedBankCodes, allowBank, partySize, excludeThreat = avoidThreat,
+            dropFocus = dropFocus ?: (!raid && GearOptimizer.noCombatXp(char.level, monster.level)),
+            roundCap = if (raid) raidRoundCap(partySize) else Double.MAX_VALUE,
         )
 
         val equipActions = mutableListOf<ActionHelper.EquipAction>()
@@ -1416,19 +1468,65 @@ class CoopOptimizer(
          * teams that all lose (or win equally often): the one that gets the boss lower is closer
          * to winning, so 0% teams can still be ranked instead of tying.
          */
-        val lossBossHpRemaining: Double = 0.0
+        val lossBossHpRemaining: Double = 0.0,
+        /**
+         * Average drop multiplier of the team's no-XP members (see [teamDropMultiplier]); above
+         * 1.0 the fight is ranked by turns per drop, and [totalUtility] counts prospecting only.
+         */
+        val dropMultiplier: Double = 1.0,
+        val dropFocus: Boolean = false,
+        /** Average turns survived in LOST fights (0.0 when there were none). */
+        val lossTurns: Double = 0.0,
+        /**
+         * Raid boss: a fight only counts when the party lasts the turn limit, so losing teams are
+         * ranked by turns survived (damage in a lost fight is worthless) and prospecting/wisdom
+         * never break ties.
+         */
+        val survivalFocus: Boolean = false,
     ) : Comparable<CoopScore> {
         override fun compareTo(other: CoopScore): Int {
             // Tightened thresholds: 0.5% win rate and 0.5 turn improvement both count.
             // The previous 1%/1-turn dead zone was too wide for marginal-but-real utility gains.
             if (this.winRate > other.winRate + 0.005) return 1
             if (this.winRate < other.winRate - 0.005) return -1
-            if (this.avgWinTurns < other.avgWinTurns - 0.5) return 1
-            if (this.avgWinTurns > other.avgWinTurns + 0.5) return -1
-            if (this.lossBossHpRemaining < other.lossBossHpRemaining - LOSS_BOSS_HP_EPSILON) return 1
-            if (this.lossBossHpRemaining > other.lossBossHpRemaining + LOSS_BOSS_HP_EPSILON) return -1
+            val finite = this.avgWinTurns < Double.MAX_VALUE && other.avgWinTurns < Double.MAX_VALUE
+            if ((this.dropFocus || other.dropFocus) && finite) {
+                // No combat XP: fewer turns per drop wins (prospecting shortens it); 2% is noise.
+                val mine = this.avgWinTurns / this.dropMultiplier
+                val theirs = other.avgWinTurns / other.dropMultiplier
+                val tolerance = GearOptimizer.DROP_FOCUS_RELATIVE_TOLERANCE * minOf(mine, theirs)
+                if (mine < theirs - tolerance) return 1
+                if (mine > theirs + tolerance) return -1
+            } else {
+                if (this.avgWinTurns < other.avgWinTurns - 0.5) return 1
+                if (this.avgWinTurns > other.avgWinTurns + 0.5) return -1
+            }
+            if (this.survivalFocus || other.survivalFocus) {
+                if (this.lossTurns > other.lossTurns + RAID_LOSS_TURNS_EPSILON) return 1
+                if (this.lossTurns < other.lossTurns - RAID_LOSS_TURNS_EPSILON) return -1
+            }
+            // Relative tolerance on damage dealt: a flat 2% of a raid boss's huge HP pool would
+            // tie every team, while normal bosses (teams dealing 40%+) keep the 2% band.
+            val dealt = 1.0 - maxOf(this.lossBossHpRemaining, other.lossBossHpRemaining)
+            val epsilon = minOf(LOSS_BOSS_HP_EPSILON, LOSS_DAMAGE_RELATIVE_TOLERANCE * dealt)
+            if (this.lossBossHpRemaining < other.lossBossHpRemaining - epsilon) return 1
+            if (this.lossBossHpRemaining > other.lossBossHpRemaining + epsilon) return -1
+            if (this.survivalFocus || other.survivalFocus) return 0
             return this.totalUtility.compareTo(other.totalUtility)
         }
+    }
+
+    /** [loadout]'s character stats with its planned gear overrides applied. */
+    private suspend fun plannedStats(loadout: ActionHelper.CoopParticipantLoadout): Character {
+        var stats = loadout.char
+        for ((slot, code) in loadout.slotOverrides) {
+            val currentCode = helper.getEquippedInSlot(loadout.char, slot)
+            if (currentCode == code) continue
+            val removed = if (currentCode.isEmpty()) null else try { helper.contentCache.getItemOrNull(currentCode) } catch (_: Exception) { null }
+            val added = if (code.isEmpty()) null else try { helper.contentCache.getItemOrNull(code) } catch (_: Exception) { null }
+            stats = stats.applyItemDelta(removed, added)
+        }
+        return stats
     }
 
     private suspend fun simToCoopScore(
@@ -1443,11 +1541,23 @@ class CoopOptimizer(
         }
         val avgTurns = sim.results.filter { it.result == "win" }.map { it.turns }
             .let { if (it.isEmpty()) Double.MAX_VALUE else it.average() }
-        val totalUtility = loadouts.sumOf { it.char.prospecting + it.char.wisdom }
+        val monsterInfo = try { helper.contentCache.getMonster(monsterCode) } catch (_: Exception) { null }
+        val monsterLevel = monsterInfo?.level
+        val raid = monsterInfo != null && isRaidBoss(monsterInfo)
+        val planned = loadouts.map { plannedStats(it) }
+        val noXp = planned.map { !raid && monsterLevel != null && GearOptimizer.noCombatXp(it.level, monsterLevel) }
+        val dropFocus = noXp.any { it }
+        val dropMultiplier = if (planned.isEmpty()) 1.0 else planned.indices.sumOf { i ->
+            if (noXp[i]) GearOptimizer.dropMultiplier(planned[i].prospecting) else 1.0
+        } / planned.size
+        val totalUtility = if (dropFocus) planned.sumOf { it.prospecting }
+                           else planned.sumOf { it.prospecting + it.wisdom }
         val lossBossHp = sim.results.filter { it.result != "win" }
             .map { it.monsterHpRemainingFraction() ?: 1.0 }
             .let { if (it.isEmpty()) 0.0 else it.average() }
-        return CoopScore(sim.winrate, avgTurns, totalUtility, lossBossHp)
+        val lossTurns = sim.results.filter { it.result != "win" }.map { it.turns.toDouble() }
+            .let { if (it.isEmpty()) 0.0 else it.average() }
+        return CoopScore(sim.winrate, avgTurns, totalUtility, lossBossHp, dropMultiplier, dropFocus, lossTurns, survivalFocus = raid)
     }
 
     private fun emptyResult(monsterCode: String, participantNames: List<String>, chars: Map<String, Character>): CoopOptimizationResult {

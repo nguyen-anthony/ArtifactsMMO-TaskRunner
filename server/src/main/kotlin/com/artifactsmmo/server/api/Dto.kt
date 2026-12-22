@@ -5,6 +5,7 @@ import com.artifactsmmo.domain.queue.StopCondition
 import com.artifactsmmo.domain.queue.TaskRequirements
 import com.artifactsmmo.domain.task.TaskSpec
 import com.artifactsmmo.engine.Engine
+import com.artifactsmmo.engine.progression.ProgressionService
 import com.artifactsmmo.engine.config.ConfigStore
 import com.artifactsmmo.engine.queue.TaskQueue
 import com.artifactsmmo.engine.worker.CharacterSettingsStore
@@ -19,6 +20,8 @@ interface ApiBackend {
     val configStore: ConfigStore
     /** Null until this process holds the instance lock and the engine has booted. */
     val engine: Engine?
+    val progression: ProgressionService? get() = engine?.progression
+    val campaign: com.artifactsmmo.engine.progression.CampaignController? get() = engine?.campaign
 }
 
 /**
@@ -90,7 +93,7 @@ data class CharacterDto(
 @Serializable data class PathCountDto(val key: String, val count: Int)
 
 @Serializable data class BankItemDto(val code: String, val quantity: Int)
-@Serializable data class BankGoldDto(val gold: Int)
+@Serializable data class BankGoldDto(val gold: Int, val slots: Int = 0, val expansions: Int = 0, val nextExpansionCost: Int = 0)
 
 @Serializable
 data class LogDto(val timestampMillis: Long, val character: String?, val message: String)

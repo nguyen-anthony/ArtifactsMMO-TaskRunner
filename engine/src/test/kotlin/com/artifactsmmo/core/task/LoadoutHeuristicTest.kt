@@ -70,6 +70,35 @@ class LoadoutHeuristicTest {
         assertTrue(fast > slow)
     }
 
+    @Test
+    fun noXpFightsRankProspectingIntoTheTimePerDrop() {
+        // Imp (L28) gives L41+ characters no XP; enchanter pants (+120 PP) beat a 0.3s-faster
+        // loadout because 12% more drops outweighs 6% slower kills.
+        assertTrue(GearOptimizer.noCombatXp(charLevel = 41, monsterLevel = 28))
+        assertFalse(GearOptimizer.noCombatXp(charLevel = 37, monsterLevel = 28))
+        fun score(cycle: Double, pp: Int, focus: Boolean) = GearOptimizer.GearScore(
+            1.0, 2.0, pp, 0, cycleSeconds = cycle,
+            rankSeconds = GearOptimizer.rankSeconds(cycle, pp, focus), dropFocus = focus,
+        )
+        assertTrue(score(5.3, 325, focus = true) > score(5.0, 205, focus = true))
+        // With XP on the table, speed decides (within tolerance prospecting+wisdom ties).
+        assertTrue(score(5.0, 205, focus = false) < score(5.3, 325, focus = false)) // tie -> more PP
+        assertTrue(score(4.0, 205, focus = false) > score(8.0, 325, focus = false))
+        // Prospecting doesn't rescue a much slower loadout.
+        assertTrue(score(5.0, 205, focus = true) > score(7.0, 325, focus = true))
+    }
+
+    @Test
+    fun heuristicUsesDropFocusOnlyWithoutXp() {
+        val monster = monster(hp = 100).copy(level = 28)
+        val farmer = character().copy(level = 42, prospecting = 300)
+        val leveler = character().copy(level = 30, prospecting = 300)
+        val f = GearOptimizer.evaluateLoadout(farmer, monster)
+        val l = GearOptimizer.evaluateLoadout(leveler, monster)
+        assertEquals(f.cycleSeconds / 1.3, f.rankSeconds, 1e-9)
+        assertEquals(l.cycleSeconds, l.rankSeconds, 1e-9)
+    }
+
     private fun monster(attackEarth: Int = 0, resEarth: Int = 0, hp: Int = 1000, initiative: Int = 0) = Monster(
         name = "Monster", code = "monster", level = 1, type = "normal", hp = hp,
         attackFire = 0, attackEarth = attackEarth, attackWater = 0, attackAir = 0,

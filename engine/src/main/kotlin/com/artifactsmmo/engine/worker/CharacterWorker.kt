@@ -91,6 +91,8 @@ class CharacterWorker(
     private val log: (String, String) -> Unit = { _, _ -> },
     /** Called after a task ends in any way (e.g. to release its bank reservations). */
     private val onTaskEnd: (QueuedTask) -> Unit = {},
+    /** Fail-closed gate for explicitly approved campaign work; defaults preserve manual behavior. */
+    private val taskAllowed: suspend (QueuedTask) -> Boolean = { true },
 ) {
     private val _status = MutableStateFlow(WorkerStatus(character))
     val status: StateFlow<WorkerStatus> = _status.asStateFlow()
@@ -174,6 +176,7 @@ class CharacterWorker(
         if (candidates.isEmpty()) return null
         val snap = view.snapshot(character)
         for (c in candidates) {
+            if (!taskAllowed(c)) continue
             if (!TaskRules.eligible(c, snap, cfg)) continue
             queue.claim(c.id, character)?.let { return it }
         }
@@ -234,6 +237,7 @@ class CharacterWorker(
         var started = false
 
         while (true) {
+            if (!taskAllowed(task)) return End.Suspend("Task execution is paused or approval is unavailable")
             // Control checks: cancelled? higher-priority work waiting?
             if (controlDirty || clock() - lastControl >= config.controlCheckMillis) {
                 controlDirty = false
@@ -311,7 +315,7 @@ class CharacterWorker(
         val better = queue.candidates(character, limit = 5, whileBusy = true).filter { it.priority > task.priority && it.id != task.id }
         if (better.isEmpty()) return null
         val snap = view.snapshot(character)
-        val winner = better.firstOrNull { TaskRules.eligible(it, snap, cfg) } ?: return null
+        val winner = better.firstOrNull { taskAllowed(it) && TaskRules.eligible(it, snap, cfg) } ?: return null
         return End.Suspend("preempted by task ${winner.id} (${winner.type}, priority ${winner.priority})")
     }
 

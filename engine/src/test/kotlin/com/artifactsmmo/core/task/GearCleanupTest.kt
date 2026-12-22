@@ -98,6 +98,25 @@ class GearCleanupTest {
     }
 
     @Test
+    fun outleveledGearWithUniqueStatMixIsFlagged() {
+        val vest = item("adventurer_vest", 10, "hp" to 60, "dmg" to 6, "wisdom" to 20, type = "body_armor")
+        val cloak = item("conjurer_cloak", 30, "hp" to 150, "dmg" to 18, "threat" to 4, "wisdom" to 50, type = "body_armor")
+        val plate = item("gold_platebody", 30, "hp" to 150, "dmg_earth" to 20, type = "body_armor")
+        assertFalse(GearCleanup.dominates(cloak, vest), "threat blocks strict dominance")
+        val holders = listOf(holder("A", 44, mapOf("conjurer_cloak" to 1)), holder("B", 44, mapOf("gold_platebody" to 1)))
+        val bank = mapOf("adventurer_vest" to 5, "conjurer_cloak" to 1)
+        val row = GearCleanup.analyze(listOf(vest, cloak, plate), holders, bank, CleanupConfig()).rows.single()
+        assertEquals("adventurer_vest", row.code)
+        assertEquals(listOf("conjurer_cloak"), row.dominatedBy)
+        assertEquals(5, row.surplus)
+        // Not outleveled for a level-20 character, and the platebody alone lacks the wisdom.
+        val low = GearCleanup.analyze(listOf(vest, cloak, plate), holders + holder("C", 20), bank, CleanupConfig()).rows
+        assertTrue(low.isEmpty())
+        val noWisdom = GearCleanup.analyze(listOf(vest, plate), holders, bank, CleanupConfig()).rows
+        assertTrue(noWisdom.isEmpty())
+    }
+
+    @Test
     fun lookaheadKeepsItemsForCharactersAboutToLevelIntoThem() {
         val holders = listOf(holder("A", 30), holder("Low", 8))
         val bank = mapOf("iron_sword" to 3, "steel_battleaxe" to 1)

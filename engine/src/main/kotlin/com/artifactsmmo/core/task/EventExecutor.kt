@@ -43,11 +43,14 @@ class EventExecutor(
 
         char = helper.ensureToolEquipped(characterName, task.skill, existingChar = char)
 
-        // Bank full inventory before gathering
+        // Bank full inventory before gathering (discarded items are deleted in place first)
         if (helper.isInventoryFull(char)) {
-            onStatus("Inventory full, banking before event gather...")
-            helper.bankDepositAll(characterName)
-            return StepResult.Banked
+            char = helper.discardFromInventory(characterName, char, DropDiscard.codes(helper.discardConfig, gathering = true), onStatus)
+            if (helper.isInventoryFull(char, DropDiscard.RESUME_BELOW)) {
+                onStatus("Inventory full, banking before event gather...")
+                helper.bankDepositAll(characterName)
+                return StepResult.Banked
+            }
         }
 
         // Build a MapInfo from the stored event coordinates
@@ -343,23 +346,27 @@ class EventExecutor(
         if (!isEventActive()) return StepResult.EventExpired
 
         var char = previousChar ?: helper.refreshCharacter(characterName)
+        val fightTask = TaskType.Fight(
+            monsterCode = task.monsterCode,
+            monsterName = task.monsterName,
+            dropStrategies = task.dropStrategies,
+            defaultDropStrategy = task.defaultDropStrategy,
+            discardItems = task.discardItems,
+            keepItems = task.keepItems,
+        )
 
-        // Inventory full — bank before fighting
-        if (helper.isInventoryFull(char)) {
+        // Inventory full — delete discarded drops in place; else one bank visit deposits loot and tops food up
+        val wasFull = helper.isInventoryFull(char)
+        if (wasFull) {
+            char = fightingExecutor.discardDrops(characterName, char, fightTask, onStatus)
+        }
+        if (wasFull && helper.isInventoryFull(char, DropDiscard.RESUME_BELOW)) {
             onStatus("Inventory full, banking before event fight...")
-            helper.bankDepositAll(characterName)
-            return StepResult.Banked
+            return fightingExecutor.handleEventFullInventory(characterName, char, fightTask, onStatus)
         }
 
-        // Heal if HP is low
-        if (!com.artifactsmmo.client.utils.CharacterUtils.hasEnoughHP(char, 0.90)) {
-            // Delegate healing to FightingExecutor's existing handler via a minimal Fight task
-            val fightTask = TaskType.Fight(
-                monsterCode = task.monsterCode,
-                monsterName = task.monsterName,
-                dropStrategies = task.dropStrategies,
-                defaultDropStrategy = task.defaultDropStrategy
-            )
+        // Heal when HP is down to what the next fight could cost (legacy: below 90%)
+        if (fightingExecutor.eventShouldHeal(characterName, task.monsterCode, char)) {
             return fightingExecutor.handleEventHealing(characterName, char, fightTask, onStatus)
         }
 
@@ -386,11 +393,17 @@ class EventExecutor(
 
             if (fight.result == "win") {
                 val drops = charResult?.drops?.joinToString(", ") { "${it.quantity}x ${it.code}" } ?: ""
+                fightingExecutor.fightRates.recordFight(
+                    characterName, task.monsterCode,
+                    lootUnits = charResult?.drops?.sumOf { it.quantity } ?: 0,
+                    hpLost = (char.hp - (updatedChar?.hp ?: char.hp)).coerceAtLeast(0),
+                )
                 val xp = charResult?.xp ?: 0
                 val gold = charResult?.gold ?: 0
                 onStatus("Won! +${xp} XP, +${gold} gold${if (drops.isNotEmpty()) ", drops: $drops" else ""}")
                 StepResult.FightWon(xp, gold, updatedChar)
             } else {
+                fightingExecutor.fightRates.recordLoss(characterName, task.monsterCode)
                 onStatus("Lost fight against ${task.monsterName} (event)")
                 StepResult.FightLost("Lost to ${task.monsterName}")
             }

@@ -22,6 +22,7 @@
   import Loadouts from './pages/Loadouts.svelte'
   import ToolKit from './pages/ToolKit.svelte'
   import GrandExchange from './pages/GrandExchange.svelte'
+  import Progression from './pages/Progression.svelte'
 
   // Map of route -> component. The nav bar is generated from this too.
   const pages = {
@@ -29,6 +30,7 @@
     queue: { title: 'Queue', component: Queue },
     new: { title: 'New task', component: NewTask },
     characters: { title: 'Characters', component: Characters },
+    progression: { title: 'Progression', component: Progression },
     configs: { title: 'Events & raids', component: Configs },
     offerings: { title: 'Offerings', component: Offerings },
     bank: { title: 'Bank', component: Bank },

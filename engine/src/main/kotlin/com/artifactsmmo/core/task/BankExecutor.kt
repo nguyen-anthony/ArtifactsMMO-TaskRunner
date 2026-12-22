@@ -1,5 +1,6 @@
 package com.artifactsmmo.core.task
 
+import com.artifactsmmo.client.ArtifactsApiException
 import com.artifactsmmo.client.models.SimpleItem
 import com.artifactsmmo.client.models.Drop
 
@@ -132,7 +133,152 @@ class BankExecutor(private val helper: ActionHelper) {
         return StepResult.Crafted(count = 0, recycled = batch)
     }
 
+    /**
+     * One batch of a bank use: bank everything else, withdraw as many copies as fit, use them
+     * all in one action. Same progress contract as [executeBankDelete].
+     */
+    suspend fun executeBankUse(
+        characterName: String,
+        task: TaskType.BankUse,
+        onStatus: (String) -> Unit
+    ): StepResult {
+        val left = task.quantity - task.usedSoFar
+        if (left <= 0) {
+            onStatus("Use complete: ${task.usedSoFar}x ${task.itemName}")
+            return StepResult.QuickTaskComplete
+        }
+        val item = helper.getItem(task.itemCode)
+        if (item.type != "consumable") return StepResult.Failed("${task.itemName} isn't a usable consumable")
+        var char = helper.depositInventoryExcept(characterName, setOf(task.itemCode))
+        val held = helper.getItemQuantity(char, task.itemCode)
+        val otherUsed = char.inventory.sumOf { it.quantity } - held
+        val inBank = helper.getBankItemQuantity(task.itemCode)
+        val batch = deleteBatchSize(left, held + inBank, char.inventoryMaxItems - otherUsed)
+        if (batch <= 0) {
+            if (held + inBank <= 0) {
+                onStatus("No ${task.itemName} left in the bank (used ${task.usedSoFar}/${task.quantity})")
+                return StepResult.OutOfMaterials
+            }
+            return StepResult.Failed("Not enough inventory space to use ${task.itemName}")
+        }
+        val withdraw = batch - held
+        if (withdraw > 0) {
+            onStatus("Withdrawing ${withdraw}x ${task.itemName} from bank...")
+            char = helper.bankWithdrawItems(characterName, listOf(SimpleItem(task.itemCode, withdraw)))
+        }
+        onStatus("Using ${batch}x ${task.itemName} (${task.usedSoFar + batch}/${task.quantity})...")
+        helper.useItem(characterName, task.itemCode, batch)
+        return StepResult.Crafted(count = 0, recycled = batch)
+    }
+
+    /**
+     * Buy one bank expansion per step: read the next price, top the character's gold up from
+     * the bank, buy at the bank. Returns [StepResult.Crafted] with `recycled = 1` (the progress
+     * counter) until [TaskType.BankExpand.count] are bought.
+     */
+    suspend fun executeBankExpand(
+        characterName: String,
+        task: TaskType.BankExpand,
+        onStatus: (String) -> Unit
+    ): StepResult {
+        if (task.boughtSoFar >= task.count) {
+            onStatus("Bought ${task.boughtSoFar} bank expansion(s)")
+            return StepResult.QuickTaskComplete
+        }
+        val bank = helper.getBankDetails()
+        val cost = bank.nextExpansionCost
+        if (task.maxCost > 0 && cost > task.maxCost) {
+            return StepResult.Failed("Next bank expansion costs $cost gold (cap ${task.maxCost}); bought ${task.boughtSoFar}/${task.count}")
+        }
+        var char = helper.refreshCharacter(characterName)
+        val shortfall = cost - char.gold
+        if (shortfall > 0) {
+            if (bank.gold < shortfall) {
+                return StepResult.Failed("Not enough gold for a bank expansion: needs $cost, character ${char.gold} + bank ${bank.gold}")
+            }
+            onStatus("Withdrawing $shortfall gold for a bank expansion...")
+            char = helper.bankWithdrawGold(characterName, shortfall)
+        }
+        onStatus("Buying bank expansion for $cost gold (${task.boughtSoFar + 1}/${task.count})...")
+        helper.buyBankExpansion(characterName, char)
+        return StepResult.Crafted(count = 0, recycled = 1)
+    }
+
+    /**
+     * One trip of a Task Master coin exchange: bank everything but coins, withdraw coins for up
+     * to [TASK_EXCHANGE_BATCH] exchanges (never leaving the bank below
+     * [TaskType.TaskExchange.keepCoins]), exchange at the nearest Task Master, bank the rewards
+     * and leftover coins. Progress = exchanges done (recycled counter).
+     */
+    suspend fun executeTaskExchange(
+        characterName: String,
+        task: TaskType.TaskExchange,
+        onStatus: (String) -> Unit
+    ): StepResult {
+        val left = task.count - task.exchangedSoFar
+        if (left <= 0) {
+            onStatus("Exchanged tasks coins ${task.exchangedSoFar} time(s)")
+            return StepResult.QuickTaskComplete
+        }
+        var char = helper.depositInventoryExcept(characterName, setOf(TASKS_COIN))
+        val held = helper.getItemQuantity(char, TASKS_COIN)
+        val inBank = helper.getBankItemQuantity(TASKS_COIN)
+        val spendable = held + (inBank - task.keepCoins).coerceAtLeast(0)
+        val batch = exchangeBatchSize(left, spendable)
+        if (batch <= 0) {
+            val msg = "Not enough tasks coins: $spendable spendable (inventory $held + bank $inBank, keeping ${task.keepCoins}), " +
+                "$TASK_EXCHANGE_COST per exchange; exchanged ${task.exchangedSoFar}/${task.count}"
+            if (task.exchangedSoFar == 0) return StepResult.Failed(msg)
+            onStatus(msg)
+            if (held > 0) helper.bankDepositItems(characterName, listOf(SimpleItem(TASKS_COIN, held)))
+            return StepResult.OutOfMaterials
+        }
+        val withdraw = batch * TASK_EXCHANGE_COST - held
+        if (withdraw > 0) {
+            onStatus("Withdrawing ${withdraw}x tasks coin from bank...")
+            char = helper.bankWithdrawItems(characterName, listOf(SimpleItem(TASKS_COIN, withdraw)))
+        }
+        val master = helper.findNearest(char, "tasks_master")
+            ?: return StepResult.Error("No Task Master found on the map")
+        if (!helper.isAt(char, master.x, master.y)) {
+            onStatus("Moving to the Task Master...")
+            helper.navigateWithTeleport(characterName, helper.refreshCharacter(characterName), master)
+        }
+
+        var done = 0
+        val rewards = mutableMapOf<String, Int>()
+        while (done < batch) {
+            val reward = try {
+                helper.exchangeTaskCoins(characterName)
+            } catch (e: ArtifactsApiException) {
+                if (e.errorCode == 478) break  // out of coins (or the cost changed)
+                throw e
+            }
+            done++
+            reward.rewards.items.forEach { rewards[it.code] = (rewards[it.code] ?: 0) + it.quantity }
+            onStatus("Exchange ${task.exchangedSoFar + done}/${task.count}: " +
+                reward.rewards.items.joinToString(", ") { "${it.quantity}x ${it.code}" }.ifEmpty { "nothing" })
+        }
+        val summary = rewards.entries.joinToString(", ") { "${it.value}x ${it.key}" }
+        onStatus("Banking rewards: ${summary.ifEmpty { "none" }}")
+        helper.depositInventoryExcept(characterName, emptySet())
+        if (done == 0) {
+            return StepResult.Failed("Task Master refused the exchange: missing tasks coins (cost may differ from $TASK_EXCHANGE_COST)")
+        }
+        return StepResult.Crafted(count = 0, recycled = done)
+    }
+
     companion object {
+        /** Coins per Task Master exchange (API docs); a 478 reply stops the batch if it differs. */
+        const val TASK_EXCHANGE_COST = 6
+        const val TASKS_COIN = "tasks_coin"
+        /** Exchanges per trip before the rewards are banked. */
+        const val TASK_EXCHANGE_BATCH = 10
+
+        /** Exchanges this trip: what's [left], what [spendableCoins] pay for, capped at [TASK_EXCHANGE_BATCH]. */
+        fun exchangeBatchSize(left: Int, spendableCoins: Int): Int =
+            minOf(left, spendableCoins / TASK_EXCHANGE_COST, TASK_EXCHANGE_BATCH).coerceAtLeast(0)
+
         /** Only these crafts can be recycled (per the game docs). */
         val RECYCLABLE_SKILLS = setOf("weaponcrafting", "gearcrafting", "jewelrycrafting")
 

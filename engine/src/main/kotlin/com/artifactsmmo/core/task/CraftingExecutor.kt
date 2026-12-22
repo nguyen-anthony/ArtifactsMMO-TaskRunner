@@ -302,8 +302,18 @@ class CraftingExecutor(private val helper: ActionHelper) {
         onStatus: (String) -> Unit
     ): StepResult {
         // Recycle the crafted items (we're already at the workshop)
-        onStatus("Recycling ${craftedCount}x ${task.itemName}...")
-        val recycleResult = helper.recycle(characterName, task.itemCode, craftedCount)
+        onStatus("Recycling ${craftedCount}x ${task.itemName}${if (task.enhancedRecycle) " (enhanced)" else ""}...")
+        val recycleResult = if (task.enhancedRecycle) {
+            try {
+                helper.recycle(characterName, task.itemCode, craftedCount, enhanced = true)
+            } catch (e: com.artifactsmmo.client.ArtifactsApiException) {
+                if (e.errorCode != 492) throw e
+                onStatus("Not enough gold for enhanced recycling — recycling normally")
+                helper.recycle(characterName, task.itemCode, craftedCount)
+            }
+        } else {
+            helper.recycle(characterName, task.itemCode, craftedCount)
+        }
 
         val recovered = recycleResult.details.items
         if (recovered.isNotEmpty()) {

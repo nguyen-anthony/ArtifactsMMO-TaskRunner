@@ -23,12 +23,10 @@ class FoodPlannerTest {
     }
 
     @Test
-    fun `eating faster than looting carries food for fightsPerTrip fights`() {
-        // 5 food per fight x 25 fights = 125, capped by the room minus the loot reserve.
-        assertEquals(125, FoodPlanner.target(200, rates(10, 50, 10)))
-        assertEquals(97, FoodPlanner.target(100, rates(10, 50, 10)))
-        // fightsPerTrip = 0 keeps the old fill-the-room behaviour (minus one free unit)
-        assertEquals(99, FoodPlanner.target(100, rates(10, 50, 0), FoodConfig(fightsPerTrip = 0)))
+    fun `eating faster than looting fills the room minus the loot reserve`() {
+        // Bosses included: carrying food for a fixed number of fights caused extra bank trips.
+        assertEquals(197, FoodPlanner.target(200, rates(10, 50, 10)))
+        assertEquals(99, FoodPlanner.target(100, rates(10, 50, 0)))
     }
 
     @Test

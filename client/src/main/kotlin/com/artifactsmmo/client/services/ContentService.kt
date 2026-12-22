@@ -11,6 +11,16 @@ import io.ktor.client.request.parameter
  */
 class ContentService(transport: ApiTransport) : BaseApiService(transport) {
 
+    /** Public season/version identity; used to reject mixed-season progression snapshots. */
+    suspend fun getGameStatus(): GameStatus = get<ApiResponse<GameStatus>>("/").data
+
+    /** Full public definitions, used to reconcile account progress against the current season. */
+    suspend fun getAchievements(page: Int = 1, size: Int = 25): DataPage<Achievement> =
+        get("/achievements") {
+            parameter("page", page)
+            parameter("size", size)
+        }
+
     /**
      * Get all items with optional filters
      */
@@ -180,4 +190,3 @@ class ContentService(transport: ApiTransport) : BaseApiService(transport) {
         }
     }
 }
-

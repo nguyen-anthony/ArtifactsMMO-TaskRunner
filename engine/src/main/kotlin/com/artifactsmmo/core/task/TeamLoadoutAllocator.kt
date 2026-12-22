@@ -16,7 +16,9 @@ internal data class TeamLoadoutCandidate<T>(
     /** HP this loadout restores to its wearer per turn (self-heal rune, lifesteal). */
     val selfHealPerTurn: Double = 0.0,
     /** % of max HP this loadout heals every OTHER participant per turn (healing aura). */
-    val allyHealPercentPerTurn: Double = 0.0
+    val allyHealPercentPerTurn: Double = 0.0,
+    /** Drop multiplier from prospecting when this member earns no combat XP here; else 1.0. */
+    val dropMultiplier: Double = 1.0,
 )
 
 internal data class TeamLoadoutSelection<T>(
@@ -98,14 +100,15 @@ internal object TeamLoadoutAllocator {
 
     /**
      * Threat a support would have to shed so the boss targets the tank instead: a support
-     * with more threat, or EQUAL threat and lower max HP (the tiebreak), is a violation.
+     * with more threat, or EQUAL threat and no more max HP than the tank, is a violation
+     * (lower HP wins the tiebreak; a full tie makes the boss pick at random).
      * 0 = the tank is the predicted target.
      */
     fun <T> threatViolation(team: Map<String, TeamLoadoutCandidate<T>>, tankName: String): Int {
         val tank = team[tankName] ?: return 0
         return team.filterKeys { it != tankName }.values.maxOfOrNull { support ->
-            val lowerHp = support.maxHp > 0 && tank.maxHp > 0 && support.maxHp < tank.maxHp
-            (support.threat.toLong() - tank.threat.toLong() + (if (lowerHp) 1 else 0))
+            val tieGoesToSupport = support.maxHp > 0 && tank.maxHp > 0 && support.maxHp <= tank.maxHp
+            (support.threat.toLong() - tank.threat.toLong() + (if (tieGoesToSupport) 1 else 0))
                 .coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
         } ?: 0
     }

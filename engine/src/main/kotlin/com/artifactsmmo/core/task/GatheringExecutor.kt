@@ -43,10 +43,17 @@ class GatheringExecutor(private val helper: ActionHelper) {
         // only fetch from the API on the very first tick or after an error recovery.
         var char = previousChar ?: helper.refreshCharacter(characterName)
 
-        // Check if inventory is full
+        // Check if inventory is full: delete discarded items in place first; bank only if still crowded
         if (helper.isInventoryFull(char)) {
-            onStatus("Inventory full, handling...")
-            return handleFullInventory(characterName, task, onStatus)
+            char = helper.discardFromInventory(
+                characterName, char,
+                DropDiscard.codes(helper.discardConfig, gathering = true, taskKeep = task.keepItems + listOfNotNull(task.targetItemCode)),
+                onStatus,
+            )
+            if (helper.isInventoryFull(char, DropDiscard.RESUME_BELOW)) {
+                onStatus("Inventory full, handling...")
+                return handleFullInventory(characterName, task, onStatus)
+            }
         }
 
         // Ensure best tool is equipped — pass the character we already have to avoid

@@ -2,6 +2,7 @@ package com.artifactsmmo.engine.config
 
 import com.artifactsmmo.core.task.BankThreshold
 import com.artifactsmmo.core.task.CleanupConfig
+import com.artifactsmmo.core.task.DiscardConfig
 import com.artifactsmmo.core.task.EventConfig
 import com.artifactsmmo.core.task.FoodConfig
 import com.artifactsmmo.core.task.GeConfig
@@ -11,6 +12,8 @@ import com.artifactsmmo.core.task.RaidConfig
 import com.artifactsmmo.core.task.TaskMasterConfig
 import com.artifactsmmo.core.task.ThresholdSettings
 import com.artifactsmmo.core.task.ToolKitConfig
+import com.artifactsmmo.domain.progression.ProgressionConfig
+import com.artifactsmmo.domain.progression.CampaignExecutionState
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -37,12 +40,29 @@ object ConfigKinds {
     const val CLEANUP = "cleanup"
     const val GE = "ge"
     const val TASK_MASTER = "task_master"
+    const val DISCARD = "discard"
+    const val PROGRESSION = "progression"
+    const val PROGRESSION_EXECUTION = "progression_execution"
 }
 
 private val configJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
 /** Typed access to the documents the engine understands. */
 class TypedConfigs(private val store: ConfigStore) {
+    suspend fun campaignExecution(): CampaignExecutionState = store.list(ConfigKinds.PROGRESSION_EXECUTION)["default"]
+        ?.let { configJson.decodeFromJsonElement(CampaignExecutionState.serializer(), it) } ?: CampaignExecutionState()
+
+    suspend fun putCampaignExecution(state: CampaignExecutionState) = store.put(ConfigKinds.PROGRESSION_EXECUTION,
+        "default", configJson.encodeToJsonElement(CampaignExecutionState.serializer(), state))
+    /** Unlike optional legacy settings, malformed campaign policy fails closed. */
+    suspend fun progression(): ProgressionConfig = store.list(ConfigKinds.PROGRESSION)["default"]
+        ?.let { configJson.decodeFromJsonElement(ProgressionConfig.serializer(), it).also(ProgressionConfig::validate) }
+        ?: ProgressionConfig()
+
+    suspend fun putProgression(c: ProgressionConfig) {
+        c.validate()
+        store.put(ConfigKinds.PROGRESSION, "default", configJson.encodeToJsonElement(ProgressionConfig.serializer(), c))
+    }
     suspend fun events(): List<EventConfig> = decodeAll(ConfigKinds.EVENT, EventConfig.serializer())
     suspend fun raids(): List<RaidConfig> = decodeAll(ConfigKinds.RAID, RaidConfig.serializer())
     suspend fun offerings(): List<OfferingConfig> = decodeAll(ConfigKinds.OFFERING, OfferingConfig.serializer())
@@ -90,6 +110,15 @@ class TypedConfigs(private val store: ConfigStore) {
 
     suspend fun putTaskMaster(c: TaskMasterConfig) =
         store.put(ConfigKinds.TASK_MASTER, TaskMasterConfig.KEY, configJson.encodeToJsonElement(TaskMasterConfig.serializer(), c.sanitized()))
+
+    /** Account drop discard list; defaults (empty) when missing or unreadable. */
+    suspend fun discard(): DiscardConfig =
+        store.list(ConfigKinds.DISCARD)[DiscardConfig.KEY]
+            ?.let { runCatching { configJson.decodeFromJsonElement(DiscardConfig.serializer(), it) }.getOrNull() }
+            ?: DiscardConfig()
+
+    suspend fun putDiscard(c: DiscardConfig) =
+        store.put(ConfigKinds.DISCARD, DiscardConfig.KEY, configJson.encodeToJsonElement(DiscardConfig.serializer(), c.sanitized()))
 
     /** Fight food settings; defaults when missing or unreadable. */
     suspend fun food(): FoodConfig =

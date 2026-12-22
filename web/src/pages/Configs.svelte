@@ -19,7 +19,7 @@
     designatedTrader: null, minWinRate: 0.9, groups: [], group: null, priority: null, characterPriorities: {},
   })
   const blankRaid = (): RaidConfig => ({
-    raidCode: '', enabled: true, leadTimeMinutes: 5, parties: [], minWinRate: 0,
+    raidCode: '', enabled: true, leadTimeMinutes: 5, parties: [], minWinRate: 0.5,
     initiatorName: null, participantNames: [], tankOverride: null,
   })
   const blankParty = (): Party => ({ slots: ['', '', ''], tank: '', priority: null })
@@ -422,7 +422,7 @@
       <label>Lead time (minutes)
         <input type="number" min="0" style="width:90px" bind:value={raid.leadTimeMinutes} />
       </label>
-      <label>Min win rate (0 = never skip)
+      <label title="Raid fights only count when won: survive all 100 turns (or finish the boss).">Min win rate (0 = never skip)
         <input type="number" min="0" max="1" step="0.05" style="width:90px" bind:value={raid.minWinRate} />
       </label>
     </div>

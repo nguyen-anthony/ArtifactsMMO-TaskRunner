@@ -7,7 +7,9 @@ import type {
   StopCondition, TaskEvent, TaskRequirements, TaskSpec, EquipPlan, UtilityPlan, Craftable, CoopResult, NpcItem,
   OfferingOverview, OfferingPreview, KnownLoadout, ToolKitConfig, ToolKitState, GearFocusConfig, FoodConfig,
   BankThreshold, ThresholdSettings, ThresholdsState, CleanupConfig, CleanupState, GePrice, ActiveEvent,
-  GeOrdersPage, GeMarket, GeOrder, GeHistory, GePending, GeConfig, GeConfigState, TaskMasterConfig,
+  GeOrdersPage, GeMarket, GeOrder, GeHistory, GePending, GeConfig, GeConfigState, TaskMasterConfig, DiscardConfig, ItemTaskDef,
+  ProgressionConfig, ProgressionState,
+  CampaignStartRequest, CampaignExecutionState,
 } from './types'
 
 export class ApiError extends Error {
@@ -41,6 +43,13 @@ export interface CreateTask {
 
 export const api = {
   me: () => request<Me>('GET', '/me'),
+  progression: () => request<ProgressionState>('GET', '/progression'),
+  refreshProgression: () => request<ProgressionState>('POST', '/progression/refresh'),
+  saveProgression: (config: ProgressionConfig) => request<ProgressionState>('PUT', '/progression/config', config),
+  campaignExecution: () => request<CampaignExecutionState>('GET', '/progression/execution'),
+  approveCampaign: (requestBody: CampaignStartRequest) => request<CampaignExecutionState>('POST', '/progression/execution/approve', requestBody),
+  controlCampaign: (id: string, operation: 'pause' | 'resume' | 'stop') =>
+    request<CampaignExecutionState>('POST', `/progression/execution/${encodeURIComponent(id)}/${operation}`),
   login: (key: string) => request<Me>('POST', '/login', { key }),
   logout: () => request<void>('POST', '/logout'),
 
@@ -67,7 +76,7 @@ export const api = {
     request<OfferingPreview>('GET', `/offerings/${encodeURIComponent(character)}/plan/${encodeURIComponent(offeringId)}`),
 
   bank: () => request<{ code: string; quantity: number }[]>('GET', '/bank'),
-  bankGold: () => request<{ gold: number }>('GET', '/bank/gold'),
+  bankGold: () => request<{ gold: number; slots: number; expansions: number; nextExpansionCost: number }>('GET', '/bank/gold'),
 
   loadouts: () => request<KnownLoadout[]>('GET', '/loadouts'),
   saveLoadout: (l: KnownLoadout) => request<KnownLoadout>('PUT', '/loadouts', l),
@@ -84,6 +93,9 @@ export const api = {
   saveFoodConfig: (c: FoodConfig) => request<FoodConfig>('PUT', '/food-config', c),
   taskMasterConfig: () => request<TaskMasterConfig>('GET', '/task-master-config'),
   saveTaskMasterConfig: (c: TaskMasterConfig) => request<TaskMasterConfig>('PUT', '/task-master-config', c),
+  discardConfig: () => request<DiscardConfig>('GET', '/discard-config'),
+  saveDiscardConfig: (c: DiscardConfig) => request<DiscardConfig>('PUT', '/discard-config', c),
+  taskMasterItemTasks: () => request<ItemTaskDef[]>('GET', '/task-master-config/tasks'),
   refreshToolKit: () => request<ToolKitState>('POST', '/toolkit/refresh'),
   thresholds: () => request<ThresholdsState>('GET', '/thresholds'),
   refreshThresholds: () => request<ThresholdsState>('POST', '/thresholds/refresh'),

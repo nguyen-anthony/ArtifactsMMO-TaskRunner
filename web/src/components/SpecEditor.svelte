@@ -40,6 +40,7 @@
   let monsterCode = $state(init?.monsterCode ?? '')
   let itemCode = $state(init?.itemCode ?? '')
   let mode = $state<'BANK' | 'RECYCLE'>(init?.mode ?? 'BANK')
+  let enhancedRecycle = $state<boolean>(init?.kind === 'craft' ? (init.enhancedRecycle ?? false) : false)
   let quantity = $state<number>(init?.targetQuantity ?? init?.quantity ?? 1)
   /** Gold tasks: 0 = all of it. */
   let goldQuantity = $state<number>(init?.kind?.startsWith('gold_') ? init.quantity : 0)
@@ -47,6 +48,14 @@
   let craftSkill = $state(init?.craftSkill ?? 'weaponcrafting')
   let equip = $state<EquipPlan[]>(init?.equip ?? [])
   let utilities = $state<UtilityPlan[]>(init?.utilities ?? [])
+  let cat = $state<Catalog | null>(null)
+  // ── Fight drops: per-task keep/discard on top of the account discard list ──
+  let dropChoice = $state<Record<string, 'keep' | 'discard'>>(Object.fromEntries([
+    ...((init?.keepItems ?? []) as string[]).map((c) => [c, 'keep']),
+    ...((init?.discardItems ?? []) as string[]).map((c) => [c, 'discard']),
+  ]))
+  let accountDiscard = $state<string[]>([])
+  let accountDiscardFights = $state(true)
   // ── Buy from NPC ──
   let npcCode = $state<string>(init?.kind === 'npc_buy' || init?.kind === 'event_npc' ? init.npcCode : '')
   let buyRows = $state<{ code: string; quantity: number }[]>(
@@ -73,13 +82,35 @@
     else { monsterCode = ev?.contentCode ?? ''; equip = []; utilities = []; optResult = '' }
   }
   const eventMonster = $derived.by(() => kind === 'event_fight' ? cat?.monsters.find((m) => m.code === activeEvent?.contentCode) : undefined)
+  const fightMonster = $derived(kind === 'fight' ? cat?.monsters.find((m) => m.code === monsterCode) : eventMonster)
+  const fightDrops = $derived(fightMonster?.drops ?? [])
+  const isFightKind = $derived(kind === 'fight' || kind === 'event_fight')
+  $effect(() => {
+    if (isFightKind) api.discardConfig().then((d) => { accountDiscard = d.items; accountDiscardFights = d.fights }).catch(() => {})
+  })
+  const accountDiscards = (code: string) => accountDiscardFights && accountDiscard.includes(code)
+  const dropFate = (code: string) => dropChoice[code] ?? (accountDiscards(code) ? 'discard' : 'keep')
+  function setDropChoice(code: string, v: string) {
+    const next = { ...dropChoice }
+    if (v === 'keep' || v === 'discard') next[code] = v
+    else delete next[code]
+    dropChoice = next
+  }
+  function keepOnly(code: string) {
+    dropChoice = Object.fromEntries(fightDrops.map((d) => [d, d === code ? 'keep' : 'discard']))
+  }
+  /** Overrides for the current monster's drops only (stale choices from another monster are dropped). */
+  const dropOverrides = () => {
+    const pick = (v: string) => fightDrops.filter((d) => dropChoice[d] === v)
+    const discardItems = pick('discard'), keepItems = pick('keep')
+    return { ...(discardItems.length ? { discardItems } : {}), ...(keepItems.length ? { keepItems } : {}) }
+  }
   const minutesLeft = (e: ActiveEvent) => e.expiresAtMillis ? Math.max(0, Math.round((e.expiresAtMillis - Date.now()) / 60_000)) : null
   let npcStock = $state<NpcItem[]>([])
   let npcError = $state('')
   let bankQty = $state<Record<string, number>>({})
   let bankGold = $state<number | null>(null)
 
-  let cat = $state<Catalog | null>(null)
   let catError = $state('')
   catalog().then((c) => (cat = c)).catch((e) => (catError = e.message))
 
@@ -208,10 +239,10 @@
                  ...(gearFocus !== 'AUTO' ? { gearFocus } : {}) }
       case 'fight':
         if (!monsterCode) return null
-        return { kind, monsterCode, equip, utilities, loadoutOptimized: equip.length > 0 }
+        return { kind, monsterCode, equip, utilities, loadoutOptimized: equip.length > 0, ...dropOverrides() }
       case 'craft':
         if (!item?.craftSkill) return null
-        return { kind, skill: item.craftSkill, itemCode, itemName: item.name, mode, targetQuantity: quantity }
+        return { kind, skill: item.craftSkill, itemCode, itemName: item.name, mode, targetQuantity: quantity, ...(mode === 'RECYCLE' && enhancedRecycle ? { enhancedRecycle: true } : {}) }
       case 'task_master':
         return { kind, taskType }
       case 'bank_withdraw':
@@ -238,7 +269,7 @@
       case 'event_fight': {
         const ev = activeEvent
         return ev ? { kind, eventCode: ev.code, monsterCode: ev.contentCode, monsterName: eventMonster?.name ?? ev.name,
-          map: { x: ev.x, y: ev.y, layer: ev.layer }, equip, utilities } : null
+          map: { x: ev.x, y: ev.y, layer: ev.layer }, equip, utilities, ...dropOverrides() } : null
       }
     }
   }
@@ -329,6 +360,11 @@
     <label>Mode
       <select bind:value={mode}><option value="BANK">Craft &amp; bank</option><option value="RECYCLE">Craft &amp; recycle (XP)</option></select>
     </label>
+    {#if mode === 'RECYCLE'}
+      <label class="check" title="Enhanced recycling spends the character's gold to recover more materials. Falls back to normal recycling when the character runs out of gold.">
+        <input type="checkbox" bind:checked={enhancedRecycle} /> Enhanced recycle (costs gold)
+      </label>
+    {/if}
     <label title="Number of items to end up with. Recipes that make several items per craft (e.g. 4 cookies) need fewer craft actions.">Quantity (items){selectedRecipe ? ` (max ${selectedRecipe.maxCraftable})` : ''}
       <input type="number" min="1" bind:value={quantity} />
     </label>
@@ -435,6 +471,23 @@
   </div>
 {/if}
 
+{#if isFightKind && fightDrops.length}
+  <div class="small drops" title="Discarded drops are deleted when the inventory fills up instead of being banked. Gear, food, potions and tools are never deleted.">
+    <span class="muted">Drops:</span>
+    {#each fightDrops as d}
+      <span class:dim-drop={dropFate(d) === 'discard'}>
+        {itemName(d)}
+        <select value={dropChoice[d] ?? ''} onchange={(e) => setDropChoice(d, (e.target as HTMLSelectElement).value)}>
+          <option value="">default ({accountDiscards(d) ? 'discard' : 'bank'})</option>
+          <option value="keep">keep</option>
+          <option value="discard">discard</option>
+        </select>
+        <button class="link" onclick={() => keepOnly(d)} title="Keep this drop, discard all the others">keep only</button>
+      </span>
+    {/each}
+  </div>
+{/if}
+
 {#if (kind === 'fight' || kind === 'event_fight') && (equip.length || utilities.length)}
   <div class="muted small">
     Loadout: {equip.map((e) => `${e.slot}=${e.itemCode}`).join(', ')}
@@ -452,4 +505,7 @@
   option.dim { color: #888; }
   .buy-rows { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
   .warn-inline { color: #d9822b; align-self: center; }
+  .drops { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; }
+  .dim-drop { text-decoration: line-through; color: #888; }
+  .link { background: none; border: none; padding: 0 2px; color: inherit; text-decoration: underline; cursor: pointer; font-size: 11px; }
 </style>

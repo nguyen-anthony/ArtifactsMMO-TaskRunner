@@ -25,6 +25,14 @@ import com.artifactsmmo.core.task.ToolKitPlan
 import com.artifactsmmo.core.task.WebSocketManager
 import com.artifactsmmo.engine.config.ConfigStore
 import com.artifactsmmo.engine.config.TypedConfigs
+import com.artifactsmmo.engine.progression.ProgressionService
+import com.artifactsmmo.engine.progression.ProgressionSnapshotReader
+import com.artifactsmmo.engine.progression.CampaignController
+import com.artifactsmmo.engine.progression.CampaignExecutor
+import com.artifactsmmo.engine.progression.SafeCampaignOps
+import com.artifactsmmo.engine.progression.CampaignBankGuard
+import com.artifactsmmo.engine.progression.CampaignCommitments
+import com.artifactsmmo.engine.progression.CampaignHelperExecutor
 import com.artifactsmmo.engine.queue.TaskQueue
 import com.artifactsmmo.engine.realtime.EventTaskProducer
 import com.artifactsmmo.engine.realtime.LegacyEventPlanner
@@ -76,6 +84,23 @@ class Engine(
     val contentCache = ContentCache(client.content)
     val bankState = BankState(client, scope, logger)
     val helper = ActionHelper(client, contentCache, bankState)
+    /** Opt-in, on-demand dry run. Not a producer and never starts workers or game actions. */
+    private val progressionReader by lazy {
+        ProgressionSnapshotReader(client, bankState, settings, {
+            if (::pool.isInitialized) pool.statuses.mapValues { it.value.value } else emptyMap()
+        }, taskPriority = { id -> queue.get(id)?.priority }, readTasks = {
+            queue.list(com.artifactsmmo.domain.queue.TaskFilter(
+                statuses = com.artifactsmmo.domain.queue.TaskStatus.entries.filterNot { it.isTerminal }.toSet(),
+                limit = ProgressionSnapshotReader.MAX_QUEUE_ROWS + 1))
+        }, readCampaigns = { configs.campaignExecution().runs })
+    }
+    val progression by lazy { ProgressionService(configs, progressionReader::capture) }
+    private val campaignCommitments = CampaignCommitments(bankState.reservations)
+    val campaign by lazy { CampaignController(configs, queue, progressionReader::captureForExecution,
+        commitmentsChanged = campaignCommitments::changed, helperCommitmentsChanged = campaignCommitments::helperChanged) }
+    private val campaignOps by lazy { SafeCampaignOps(client, helper, configs, progressionReader::captureForExecution) }
+    private val campaignExecutor by lazy { CampaignExecutor(campaign, campaignOps) }
+    private val campaignHelperExecutor by lazy { CampaignHelperExecutor(campaign, campaignOps) }
     private val fighting = FightingExecutor(helper)
     val gearOptimizer get() = fighting.gearOptimizer
     val coop = CoopOptimizer(helper, fighting.gearOptimizer, client)
@@ -104,7 +129,7 @@ class Engine(
             client.characters.getMyCharacters().map { c -> toolHolderOf(c) { contentCache.getItemOrNull(it) } }
         },
         tools = { contentCache.getItemsByType("weapon").filter { ToolEffects.skillOf(it) != null } },
-        bank = { bankState.snapshot.value },
+        bank = { bankState.availableFor(emptySet()) },
         onPlan = { helper.toolKitPlan = it },
         log = { logger.log(it) },
     )
@@ -125,6 +150,11 @@ class Engine(
     /** Re-read the Task Master item-task skip list (on start and whenever it's saved). */
     suspend fun reloadTaskMaster() {
         helper.taskMasterConfig = runCatching { configs.taskMaster() }.getOrElse { helper.taskMasterConfig }
+    }
+
+    /** Re-read the account drop discard list (on start and whenever it's saved). */
+    suspend fun reloadDiscard() {
+        helper.discardConfig = runCatching { configs.discard() }.getOrElse { helper.discardConfig }
     }
 
     /** Obsolete gear report; queues recycles when auto-recycle is on (every 10 minutes). */
@@ -192,7 +222,7 @@ class Engine(
     /** GE auto-claim of pending items + auto sell/buy rules (every 5 minutes). */
     val geAuto = GeAutoProducer(
         queue, configs,
-        bank = { bankState.snapshot.value },
+        bank = { bankState.availableFor(emptySet()) },
         pending = { helper.pendingItems() },
         orders = { code, type -> helper.geOrders(code, type) },
         myOrders = { code, type -> helper.geMyOrders(code, type) },
@@ -203,7 +233,7 @@ class Engine(
     /** Bank restock rules -> unassigned craft/gather tasks (every 3 minutes). */
     val thresholds = BankThresholdProducer(
         queue, configs,
-        bank = { bankState.snapshot.value },
+        bank = { bankState.availableFor(emptySet()) },
         itemOf = { contentCache.getItemOrNull(it) },
         resourcesDropping = { runCatching { contentCache.getResourcesByDrop(it) }.getOrDefault(emptyList()) },
         onReserves = { helper.bankReserves = it },
@@ -212,6 +242,11 @@ class Engine(
 
     @OptIn(kotlin.time.ExperimentalTime::class)
     suspend fun start() {
+        // Every engine consumer uses this shared BankService. Protect live campaign
+        // material/withdrawal claims even from consumers that don't plan around reservations.
+        client.bank.beforeWithdrawItems = CampaignBankGuard(client, bankState.reservations, campaign::yieldMaterials)::check
+        client.bank.afterWithdrawItems = { character, items -> bankState.reservations.consumeManaged(character,
+            items.groupBy { it.code }.mapValues { (_, rows) -> rows.sumOf { it.quantity } }) }
         val achievements = runCatching {
             client.account.getCompletedAchievementCodes(client.account.getMyDetails().username)
         }.getOrDefault(emptySet())
@@ -220,9 +255,11 @@ class Engine(
         reloadGearFocus()
         reloadFood()
         reloadTaskMaster()
+        reloadDiscard()
         MonsterProfileStore.load()
         TeleportPotionStore.load()
         characters = client.characters.getMyCharacters().map { it.name }
+        campaign.restoreCommitments()
 
         val log: (String) -> Unit = { logger.log(it) }
         events = EventTaskProducer(webSocket.messages, queue, configs,
@@ -248,7 +285,12 @@ class Engine(
         val view = ApiCharacterView(helper)
         pool = WorkerPool(queue, characters.map { name ->
             CharacterWorker(
-                character = name, queue = queue, executors = registry, view = view, settings = settings,
+                character = name, queue = queue, executors = com.artifactsmmo.engine.worker.ExecutorRegistry { spec ->
+                    if (spec is com.artifactsmmo.domain.task.TaskSpec.CampaignRun) {
+                        if (spec.helperId == null) campaignExecutor else campaignHelperExecutor
+                    } else registry.forSpec(spec)
+                }, view = view, settings = settings,
+                taskAllowed = { campaign.allowed(it) },
                 awaitCooldown = { client.cooldowns.awaitReady(it) }, control = control,
                 log = { c, m -> logger.log(c, m) },
                 onTaskEnd = { t ->

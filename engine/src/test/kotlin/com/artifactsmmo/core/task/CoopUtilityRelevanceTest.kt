@@ -3,6 +3,7 @@ package com.artifactsmmo.core.task
 import com.artifactsmmo.client.models.Item
 import com.artifactsmmo.client.models.SimpleEffect
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -49,6 +50,22 @@ class CoopUtilityRelevanceTest {
         val survivesMoreDamage = CoopOptimizer.teamGearScore(tankEffectiveHp = 12.0, teamDamage = 400.0, monsterHp = 3000.0)
         assertTrue(survives > dies)
         assertTrue(survivesMoreDamage > survives)
+        // No combat XP: drops/sec = damage × drop multiplier, but survival still comes first.
+        val prospecting = CoopOptimizer.teamGearScore(tankEffectiveHp = 12.0, teamDamage = 380.0, monsterHp = 3000.0, dropMultiplier = 1.12)
+        assertTrue(prospecting > CoopOptimizer.teamGearScore(tankEffectiveHp = 12.0, teamDamage = 400.0, monsterHp = 3000.0))
+        assertTrue(CoopOptimizer.teamGearScore(tankEffectiveHp = 4.0, teamDamage = 600.0, monsterHp = 3000.0, dropMultiplier = 1.5) < survives)
+    }
+
+    @Test
+    fun raidTeamsOnlyNeedToSurviveTheTurnLimit() {
+        // 1.2M HP raid: nobody kills it, so uncapped every team "dies" and damage decides.
+        val cap = CoopOptimizer.raidRoundCap(3)
+        assertEquals(25.0, cap)
+        val lastsTheRaid = CoopOptimizer.teamGearScore(tankEffectiveHp = 26.0, teamDamage = 200.0, monsterHp = 1_200_000.0, roundCap = cap)
+        val glassCannon = CoopOptimizer.teamGearScore(tankEffectiveHp = 12.0, teamDamage = 400.0, monsterHp = 1_200_000.0, roundCap = cap)
+        val sturdier = CoopOptimizer.teamGearScore(tankEffectiveHp = 18.0, teamDamage = 150.0, monsterHp = 1_200_000.0, roundCap = cap)
+        assertTrue(lastsTheRaid > glassCannon)
+        assertTrue(sturdier > glassCannon)
     }
 
     private fun potion(code: String, vararg effects: Pair<String, Int>) = Item(

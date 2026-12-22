@@ -134,7 +134,7 @@ class BankThresholdProducer(
             val resource = ThresholdPlanner.pickResource(resourcesDropping(rule.itemCode), rule.resourceCode)
             if (resource == null) Plan.Blocked("no resource drops ${rule.itemCode}")
             else Plan.Ready(
-                TaskSpec.Gather(resource.skill, resource.code, resource.name),
+                TaskSpec.Gather(resource.skill, resource.code, resource.name, keepItems = listOf(rule.itemCode)),
                 mapOf(resource.skill to resource.level), StopCondition.Count(rule.batch.coerceAtLeast(1)),
                 summary = "gather ${resource.code} x${rule.batch}",
             )

@@ -15,7 +15,11 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 
 /** Slim game-content entries for the web UI's pickers. */
-@Serializable data class MonsterDto(val code: String, val name: String, val level: Int, val type: String, val reachable: Boolean = true)
+@Serializable data class MonsterDto(
+    val code: String, val name: String, val level: Int, val type: String, val reachable: Boolean = true,
+    /** Item codes the monster can drop (for per-task keep/discard choices). */
+    val drops: List<String> = emptyList(),
+)
 @Serializable data class ResourceDto(val code: String, val name: String, val skill: String, val level: Int, val reachable: Boolean = true)
 @Serializable data class ItemDto(val code: String, val name: String, val level: Int, val type: String, val craftSkill: String?)
 /** [contentType]/[contentCode]: what the event spawns ("monster"/"resource"/"npc"). */
@@ -100,7 +104,7 @@ fun Route.contentAndSimRoutes(b: ApiBackend) {
                 }.getOrDefault(emptyList())
                 Catalog(
                     monsters = allPages { content.getMonsters(page = it, size = 100) }
-                        .map { MonsterDto(it.code, it.name, it.level, it.type) }.sortedBy { it.level },
+                        .map { MonsterDto(it.code, it.name, it.level, it.type, drops = it.drops.map { d -> d.code }.distinct()) }.sortedBy { it.level },
                     resources = allPages { content.getResources(page = it, size = 100) }
                         .map { ResourceDto(it.code, it.name, it.skill, it.level) }.sortedBy { it.level },
                     items = allPages { content.getItems(page = it, size = 100) }
