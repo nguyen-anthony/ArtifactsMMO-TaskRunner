@@ -94,7 +94,7 @@ class BankThresholdProducerTest {
 
         assertEquals(ThresholdState.OK, statuses.getValue("cooked_shrimp").state)
         val task = queue.list().single()
-        assertEquals(TaskSpec.Gather("fishing", "shrimp_spot", "Shrimp Spot"), TaskSpec.fromJson(task.spec))
+        assertEquals(TaskSpec.Gather("fishing", "shrimp_spot", "Shrimp Spot", keepItems = listOf("shrimp")), TaskSpec.fromJson(task.spec))
         assertEquals(StopCondition.Count(2000), task.stopCondition)
         assertEquals(mapOf("fishing" to 10), task.requirements.minSkillLevels)
         assertEquals(mapOf("cooked_shrimp" to 10), reserves)

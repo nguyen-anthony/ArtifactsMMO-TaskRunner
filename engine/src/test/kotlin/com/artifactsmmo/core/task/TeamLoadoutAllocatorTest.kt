@@ -95,6 +95,12 @@ class TeamLoadoutAllocatorTest {
         assertEquals("Shuckle", TeamLoadoutAllocator.predictedTarget(team))
         assertEquals(1, TeamLoadoutAllocator.threatViolation(team, "Ront"))
         assertEquals(0, TeamLoadoutAllocator.threatViolation(team, "Shuckle"))
+        // A full tie (same threat AND max HP) makes the boss pick at random: still a violation.
+        val tied = mapOf(
+            "Ront" to candidate("Ront", "r", emptyMap(), 0.0, 39, maxHp = 1910),
+            "Shella" to candidate("Shella", "s", emptyMap(), 0.0, 39, maxHp = 1910),
+        )
+        assertEquals(1, TeamLoadoutAllocator.threatViolation(tied, "Ront"))
         // More threat still wins regardless of HP.
         val higher = team + ("Ront" to candidate("Ront", "r", emptyMap(), 0.0, 40, maxHp = 2065))
         assertEquals("Ront", TeamLoadoutAllocator.predictedTarget(higher))

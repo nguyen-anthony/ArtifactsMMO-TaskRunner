@@ -4,7 +4,7 @@
 -->
 <script lang="ts">
   import { api } from '../lib/api'
-  import type { CleanupRow, CleanupState, GePrice } from '../lib/types'
+  import type { CleanupRow, CleanupState, DiscardConfig, GePrice } from '../lib/types'
 
   let { target = '' }: { target?: string } = $props()
 
@@ -80,7 +80,7 @@
   async function saveSettings() {
     if (!data) return
     const c = $state.snapshot(data.config)
-    c.spares = Number(c.spares); c.lookaheadLevels = Number(c.lookaheadLevels); c.recyclePriority = Number(c.recyclePriority)
+    c.spares = Number(c.spares); c.lookaheadLevels = Number(c.lookaheadLevels); c.outlevelMargin = Number(c.outlevelMargin); c.recyclePriority = Number(c.recyclePriority)
     c.resourceGearMargin = Number(c.resourceGearMargin); c.resourceFoodMargin = Number(c.resourceFoodMargin)
     c.resourceXpWindow = Number(c.resourceXpWindow); c.resourceThinUses = Number(c.resourceThinUses)
     await load(api.saveCleanup(c), 'Settings saved')
@@ -110,6 +110,25 @@
   async function checkGe(code: string) {
     geBusy = code
     try { ge[code] = await api.gePrice(code) } catch (e: any) { error = e.message } finally { geBusy = '' }
+  }
+
+  // Account drop discard list: these drops are deleted on a full inventory instead of banked.
+  let discard = $state<DiscardConfig | null>(null)
+  let discardInput = $state('')
+  api.discardConfig().then((d) => (discard = d)).catch((e) => (error = e.message))
+
+  async function saveDiscard(c: DiscardConfig, msg: string) {
+    try { discard = await api.saveDiscardConfig(c); message = msg } catch (e: any) { error = e.message }
+  }
+
+  async function setDiscard(code: string, on: boolean) {
+    if (!discard || !code) return
+    const row = data?.report?.resources?.find((r) => r.code === code)
+    const uses = [...(row?.uses ?? []).map((u) => u.name), ...(row?.taskTargets ?? []).map((t) => `Task Master: ${t.name}`)]
+    if (on && uses.length && !confirm(`${code} is still useful for: ${uses.join(', ')}.\nDelete it from drops anyway?`)) return
+    const c = $state.snapshot(discard)
+    c.items = on ? [...new Set([...c.items, code])] : c.items.filter((i) => i !== code)
+    await saveDiscard(c, on ? `${code} will be discarded from drops` : `${code} no longer discarded`)
   }
 </script>
 
@@ -145,6 +164,26 @@
               onchange={(e) => data && (data.config.resourceIgnoreTypes = e.currentTarget.value.split(',').map((s) => s.trim()).filter(Boolean))} /></label>
           <span class="muted">Keep list: {data.config.keep.length ? data.config.keep.join(', ') : 'none'}</span>
           <button onclick={saveSettings}>Save settings</button>
+        </div>
+      </div>
+    {/if}
+    {#if discard}
+      <div class="panel editor">
+        <div class="row">
+          <strong title="Characters delete these drops when their inventory fills up instead of walking to the bank; they're never deposited">Discard drops</strong>
+          {#each discard.items as code}
+            <span class="badge">{code} <button class="link" title="Stop discarding" onclick={() => setDiscard(code, false)}>×</button></span>
+          {:else}
+            <span class="muted">none</span>
+          {/each}
+          <input style="width:140px" placeholder="item code" bind:value={discardInput}
+            onkeydown={(e) => { if (e.key === 'Enter') { setDiscard(discardInput.trim(), true); discardInput = '' } }} />
+          <button onclick={() => { setDiscard(discardInput.trim(), true); discardInput = '' }} disabled={!discardInput.trim()}>Add</button>
+          <label><input type="checkbox" checked={discard.fights}
+            onchange={(e) => discard && saveDiscard({ ...$state.snapshot(discard), fights: e.currentTarget.checked }, 'Saved')} /> Fights</label>
+          <label><input type="checkbox" checked={discard.gathering}
+            onchange={(e) => discard && saveDiscard({ ...$state.snapshot(discard), gathering: e.currentTarget.checked }, 'Saved')} /> Gathering</label>
+          <span class="muted">Fight tasks can keep or discard extra drops in New Task. Gear, food, potions and tools are never deleted.</span>
         </div>
       </div>
     {/if}
@@ -215,6 +254,11 @@
                         <button onclick={() => deleteFromBank(r.code, r.name, r.bank)}>Delete</button>
                       {/if}
                     {/if}
+                    {#if discard?.items.includes(r.code)}
+                      <button onclick={() => setDiscard(r.code, false)} title="Stop deleting this drop">Bank drops</button>
+                    {:else if discard && !r.protectedBy}
+                      <button onclick={() => setDiscard(r.code, true)} title="Delete this item when it drops instead of banking it">Discard drops</button>
+                    {/if}
                   </td>
                 </tr>
               {/each}
@@ -240,6 +284,8 @@
           <label title="Copies of each obsolete item to keep anyway">Spares <input type="number" min="0" style="width:60px" bind:value={data.config.spares} /></label>
           <label title="Also keep items a character can use within this many levels">Look-ahead levels
             <input type="number" min="0" style="width:60px" bind:value={data.config.lookaheadLevels} /></label>
+          <label title="Gear this many levels below every character is obsolete once a higher-level item everyone can wear has at least its HP, wisdom and prospecting (0 = strict comparison only)">Outleveled after
+            <input type="number" min="0" style="width:60px" bind:value={data.config.outlevelMargin} /> levels</label>
           <label><input type="checkbox" bind:checked={data.config.protectIngredients} /> Keep recipe ingredients</label>
           <label><input type="checkbox" bind:checked={data.config.protectLoadouts} /> Keep saved-loadout gear</label>
         </div>

@@ -93,7 +93,7 @@ data class CharacterDto(
 @Serializable data class PathCountDto(val key: String, val count: Int)
 
 @Serializable data class BankItemDto(val code: String, val quantity: Int)
-@Serializable data class BankGoldDto(val gold: Int)
+@Serializable data class BankGoldDto(val gold: Int, val slots: Int = 0, val expansions: Int = 0, val nextExpansionCost: Int = 0)
 
 @Serializable
 data class LogDto(val timestampMillis: Long, val character: String?, val message: String)

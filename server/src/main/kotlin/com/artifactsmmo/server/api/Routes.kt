@@ -12,6 +12,7 @@ import com.artifactsmmo.domain.queue.NewTask
 import com.artifactsmmo.domain.queue.TaskFilter
 import com.artifactsmmo.domain.queue.TaskSource
 import com.artifactsmmo.domain.queue.TaskStatus
+import com.artifactsmmo.domain.task.MemberPlan
 import com.artifactsmmo.domain.task.TaskSpec
 import com.artifactsmmo.engine.worker.CharacterSettings
 import io.ktor.http.HttpStatusCode
@@ -112,6 +113,8 @@ fun Route.apiRoutes(b: ApiBackend) {
             val named = req.slots.mapNotNull { it.assignedCharacter }
             if (named.size != named.distinct().size) return@post call.badRequest("a character can hold only one slot")
             named.forEach { n -> validateCharacter(b, n)?.let { return@post call.badRequest(it) } }
+            (req.spec as? TaskSpec.BossFight)?.let { spec -> missingEntryKeys(b, spec)?.let { return@post call.badRequest(it) } }
+            (req.spec as? TaskSpec.BossFight)?.let { spec -> lockedBossTile(b, spec)?.let { return@post call.badRequest(it) } }
             val group = b.queue.enqueueGroup(
                 NewTask(
                     type = req.spec.typeName, spec = req.spec.toJson(), source = TaskSource.MANUAL,
@@ -223,7 +226,8 @@ fun Route.apiRoutes(b: ApiBackend) {
     }
     get("/bank/gold") {
         val e = b.engine ?: return@get call.engineDown()
-        call.respond(BankGoldDto(e.client.bank.getBankDetails().gold))
+        val d = e.client.bank.getBankDetails()
+        call.respond(BankGoldDto(d.gold, d.slots, d.expansions, d.nextExpansionCost))
     }
     get("/rates") {
         val e = b.engine ?: return@get call.engineDown()
@@ -296,6 +300,45 @@ private fun com.artifactsmmo.core.task.TaskLogger.LogEntry.toDto() = LogDto(
 private fun validateCharacter(b: ApiBackend, name: String?): String? {
     val known = b.engine?.characters ?: return null // can't validate before the engine boots
     return if (name != null && name !in known) "unknown character '$name'" else null
+}
+
+/** Rejects a static boss whose only tiles are locked behind achievements the account lacks. */
+private suspend fun lockedBossTile(b: ApiBackend, spec: TaskSpec.BossFight): String? {
+    if (spec.eventMap != null) return null
+    val helper = b.engine?.helper ?: return null
+    val cache = b.engine!!.contentCache
+    val (type, code) = if (spec.raidCode != null) "raid" to spec.raidCode!! else "monster" to spec.monsterCode
+    if (cache.findMapByContent(type, code) != null) return null
+    if (cache.missingAchievementsFor(type, code).isEmpty()) return null
+    helper.refreshAchievements(minIntervalMillis = 30_000L)
+    val missing = cache.missingAchievementsFor(type, code)
+    return if (missing.isEmpty()) null
+    else "${spec.monsterName} is locked: the account needs achievement ${missing.joinToString(", ")} to enter its tile"
+}
+
+/** Rejects a boss group whose members can't all pay the dungeon entry (keys in inventories + bank). */
+private suspend fun missingEntryKeys(b: ApiBackend, spec: TaskSpec.BossFight): String? {
+    val e = b.engine ?: return null
+    val carried = spec.plans.keys.associateWith { n ->
+        runCatching { e.helper.refreshCharacter(n) }.getOrNull()
+            ?.inventory.orEmpty().filter { it.code.isNotEmpty() }.associate { it.code to it.quantity }
+    }.mapValues { it.value ?: emptyMap() }
+    return entryKeyShortfall(spec.plans, e.bankState.snapshot.value, carried)
+}
+
+internal fun entryKeyShortfall(
+    plans: Map<String, MemberPlan>,
+    bank: Map<String, Int>,
+    carried: Map<String, Map<String, Int>>,
+): String? {
+    val needed = plans.values.flatMap { it.transitionCosts.entries }
+        .filter { it.key != "gold" && it.value > 0 }
+        .groupBy({ it.key }, { it.value }).mapValues { it.value.sum() }
+    val short = needed.mapNotNull { (code, need) ->
+        val have = (bank[code] ?: 0) + carried.values.sumOf { it[code] ?: 0 }
+        if (have < need) "$code (need $need, have $have)" else null
+    }
+    return if (short.isEmpty()) null else "not enough dungeon keys: ${short.joinToString()}"
 }
 
 private fun ApplicationCall.id(): Long =

@@ -30,8 +30,9 @@
 
   // ── Gold ── (bank gold isn't in the item snapshot; refreshed on bank ticks and on demand)
   let bankGold = $state<number | null>(null)
+  let bankInfo = $state<{ slots: number; expansions: number; nextExpansionCost: number } | null>(null)
   const loadGold = () => {
-    api.bankGold().then((g) => (bankGold = g.gold)).catch(() => {})
+    api.bankGold().then((g) => { bankGold = g.gold; bankInfo = g }).catch(() => {})
     api.characters().then((c) => (characters = c)).catch(() => {})
   }
   $effect(() => { live.bankTick; loadGold() })
@@ -47,6 +48,41 @@
       message = `Queued gold deposit for ${names.join(', ')} (${ids.map((i) => `#${i}`).join(', ')})`
     } catch (e: any) { error = e.message }
   }
+
+  async function buyExpansion() {
+    if (!bankInfo || !target) return
+    const cost = bankInfo.nextExpansionCost
+    const n = Number(prompt(
+      `Buy how many 20-slot bank expansions with ${target}?\nNext one costs ${cost.toLocaleString()} gold (later ones cost more). ` +
+      `Gold is taken from ${target}, topped up from the bank.`, '1'))
+    if (!Number.isFinite(n) || n < 1) return
+    try {
+      // A single purchase is capped at the price shown, so a price change can't surprise you.
+      const spec = { kind: 'bank_expand' as const, count: Math.floor(n), maxCost: n === 1 ? cost : 0 }
+      const t = await api.createTask({ spec, assignedCharacter: target, priority: Number(taskPriority) || 60 })
+      message = `Queued bank expansion task #${t.id}`
+    } catch (e: any) { error = e.message }
+  }
+
+  async function exchangeCoins() {
+    if (!target) return
+    const have = items.find((i) => i.code === 'tasks_coin')?.quantity ?? 0
+    const n = Number(prompt(
+      `Exchange tasks coins at the Task Master with ${target}: how many exchanges?\n` +
+      `Each costs ${COINS_PER_EXCHANGE} coins for a random reward (bank has ${have}, enough for ${Math.floor(have / COINS_PER_EXCHANGE)}).`,
+      String(Math.max(1, Math.floor(have / COINS_PER_EXCHANGE)))))
+    if (!Number.isFinite(n) || n < 1) return
+    const keep = Number(prompt('Keep how many tasks coins in the bank (e.g. for cancelling tasks)?', '0'))
+    if (!Number.isFinite(keep) || keep < 0) return
+    try {
+      const t = await api.createTask({
+        spec: { kind: 'task_exchange', count: Math.floor(n), keepCoins: Math.floor(keep) },
+        assignedCharacter: target, priority: Number(taskPriority) || 60,
+      })
+      message = `Queued tasks coin exchange task #${t.id} (${Math.floor(n)} exchanges, rewards banked)`
+    } catch (e: any) { error = e.message }
+  }
+  const COINS_PER_EXCHANGE = 6
 
   async function withdrawGold() {
     const q = Number(prompt(`Withdraw how much gold to ${target}? (0 = all ${bankGold ?? ''})`, '0'))
@@ -76,8 +112,10 @@
   const RECYCLABLE = new Set(['weaponcrafting', 'gearcrafting', 'jewelrycrafting'])
   let recyclable = $state<Record<string, { name: string; craftSkill: string }>>({})
   let itemNames = $state<Record<string, string>>({})
+  let consumables = $state<Set<string>>(new Set())
   catalog().then((c) => {
     itemNames = Object.fromEntries(c.items.map((i) => [i.code, i.name]))
+    consumables = new Set(c.items.filter((i) => i.type === 'consumable').map((i) => i.code))
     recyclable = Object.fromEntries(
       c.items.filter((i) => i.craftSkill && RECYCLABLE.has(i.craftSkill))
         .map((i) => [i.code, { name: i.name, craftSkill: i.craftSkill! }]),
@@ -95,6 +133,19 @@
         assignedCharacter: target, priority: Number(taskPriority) || 60,
       })
       message = `Queued recycle task #${t.id} (${q}× ${info.name}, batched to fit ${target}'s inventory)`
+    } catch (e: any) { error = e.message }
+  }
+
+  async function useItem(code: string, have: number) {
+    const name = itemNames[code] ?? code
+    const q = Math.min(Number(prompt(`Use how many ${name} (bank has ${have}) with ${target}?`, String(have))), have)
+    if (!q || q < 1) return
+    try {
+      const t = await api.createTask({
+        spec: { kind: 'bank_use', itemCode: code, itemName: name, quantity: Math.floor(q) },
+        assignedCharacter: target, priority: Number(taskPriority) || 60,
+      })
+      message = `Queued use task #${t.id} (${Math.floor(q)}× ${name}, batched to fit ${target}'s inventory)`
     } catch (e: any) { error = e.message }
   }
 
@@ -121,6 +172,15 @@
       <button onclick={loadGold} title="Refresh gold">↻</button>
     </div>
   </div>
+  {#if bankInfo}
+    <div class="row">
+      <span>Bank slots: {items.length} / {bankInfo.slots} ({bankInfo.expansions} expansions) · next expansion {bankInfo.nextExpansionCost.toLocaleString()} gold</span>
+      <button onclick={buyExpansion} disabled={!target}
+              title="Queue a task for the selected character to buy a 20-slot bank expansion">Buy expansion with {target || '…'}</button>
+      <button onclick={exchangeCoins} disabled={!target || (items.find((i) => i.code === 'tasks_coin')?.quantity ?? 0) < COINS_PER_EXCHANGE}
+              title="Trade tasks coins at the Task Master for random rewards (gems, crystals, …); rewards go to the bank">Exchange tasks coins with {target || '…'}</button>
+    </div>
+  {/if}
   <div class="row">
     {#each characters as c}
       <span>{c.name}: {c.gold ?? '?'}
@@ -141,7 +201,7 @@
   <label>Character
     <select bind:value={target}>{#each characters as c}<option>{c.name}</option>{/each}</select>
   </label>
-  <label title="Priority for Withdraw/Recycle and gold tasks">Priority <input type="number" style="width:60px" bind:value={taskPriority} /></label>
+  <label title="Priority for Withdraw/Recycle/Use and gold tasks">Priority <input type="number" style="width:60px" bind:value={taskPriority} /></label>
   {#if message}<span>{message}</span>{/if}
   {#if error}<span class="error">{error}</span>{/if}
 </div>
@@ -154,6 +214,7 @@
         <tr><td>{i.code}</td><td>{i.quantity}</td><td>
           <button onclick={() => withdraw(i.code)}>Withdraw</button>
           {#if recyclable[i.code]}<button onclick={() => recycle(i.code, i.quantity)}>Recycle</button>{/if}
+          {#if consumables.has(i.code)}<button onclick={() => useItem(i.code, i.quantity)}>Use</button>{/if}
           <button onclick={() => (selling = i.code)}>Sell on GE</button>
           <button onclick={() => { thresholdEdit = i.code; window.scrollTo({ top: 0, behavior: 'smooth' }) }}>Threshold</button>
         </td></tr>

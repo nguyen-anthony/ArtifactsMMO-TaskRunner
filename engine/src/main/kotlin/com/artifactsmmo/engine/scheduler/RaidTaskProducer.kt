@@ -124,6 +124,8 @@ class RaidTaskProducer(
                     "reserves=${p.reservePotions} food=${p.foodCode ?: "none"}x${p.foodQuantity} keys=${p.transitionCosts + p.spareKeys}")
             }
             if (members.any { it !in plans }) log("Raid ${raid.code}: WARNING no plan for ${members.filter { it !in plans }}")
+            // A raid fight only counts when won (survive all 100 turns or finish the boss);
+            // lost fights deal nothing to the shared HP pool.
             if (result.winRate < config.minWinRate) {
                 log("Raid ${raid.code}: party ${members.joinToString()} win rate ${(result.winRate * 100).toInt()}% < " +
                     "${(config.minWinRate * 100).toInt()}% — skipped")

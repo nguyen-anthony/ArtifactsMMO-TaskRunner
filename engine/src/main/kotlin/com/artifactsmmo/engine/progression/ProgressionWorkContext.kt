@@ -65,6 +65,7 @@ internal class ProgressionWorkContext(private val snapshot: ProgressionSnapshot)
             is TaskSpec.Craft -> snapshot.items.firstOrNull { it.code == spec.itemCode }?.craft?.items?.any { it.code == code } == true
             is TaskSpec.GeSell -> spec.itemCode == code
             is TaskSpec.BankDelete -> spec.itemCode == code
+            is TaskSpec.BankUse -> spec.itemCode == code
             is TaskSpec.BankRecycle -> spec.itemCode == code
             is TaskSpec.BankWithdraw -> spec.itemCode == code
             is TaskSpec.BulkBankWithdraw -> spec.items.any { it.code == code }

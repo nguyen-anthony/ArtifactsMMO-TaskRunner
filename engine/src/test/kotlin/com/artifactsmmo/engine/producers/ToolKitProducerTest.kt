@@ -91,4 +91,24 @@ class ToolKitProducerTest {
         producer.tick()
         assertEquals("A", queue.list().single { it.type == "toolkit_sync" }.assignedCharacter)
     }
+
+    @Test
+    fun syncsCharactersRunningARegularFight() = runTest {
+        val queue = FakeTaskQueue { 0L }
+        val fight = queue.enqueue(
+            NewTask(type = "fight", spec = buildJsonObject {}, source = TaskSource.MANUAL, priority = 75, assignedCharacter = "A")
+        )!!
+        queue.claim(fight.id, "A")
+        queue.markRunning(fight.id, "A")
+        val producer = ToolKitProducer(
+            queue, TypedConfigs(MemConfigs()),
+            holders = { listOf(ToolHolder("A", mapOf("cooking" to 10), mapOf("ash_rolling_pin" to 1))) },
+            tools = { listOf(tool("ash_rolling_pin", 1, -10), tool("iron_knife", 10, -20)) },
+            bank = { mapOf("iron_knife" to 1) },
+            onPlan = {},
+        )
+
+        producer.tick()
+        assertEquals("A", queue.list().single { it.type == "toolkit_sync" }.assignedCharacter)
+    }
 }

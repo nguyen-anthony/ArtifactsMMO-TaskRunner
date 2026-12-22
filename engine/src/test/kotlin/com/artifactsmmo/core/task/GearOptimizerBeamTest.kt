@@ -79,6 +79,76 @@ class GearOptimizerBeamTest {
         assertEquals(listOf("weapon" to "sticky_sword"), result.equipActions.map { it.slot to it.itemCode })
     }
 
+    /**
+     * Every loadout loses without potions. The gathering weapon used to win the 0% tie on
+     * wisdom, so potions were only tried on it (still losing) and the character kept its
+     * gathering gear, while the combat weapon + potion wins every fight.
+     */
+    @Test
+    fun combatGearIsPickedOverGatheringGearWhenOnlyPotionsMakeTheFightWinnable() = runTest {
+        val items = listOf(
+            item("fishing_rod", "weapon", 1, SimpleEffect("wisdom", 40, "")),
+            item("sticky_sword", "weapon", 5, SimpleEffect("attack_earth", 16, "")),
+            item("novice_guide", "artifact", 1, SimpleEffect("wisdom", 35, "")),
+            item("health_potion", "utility", 1, SimpleEffect("restore", 50, "")),
+        )
+        val json = headersOf(HttpHeaders.ContentType, "application/json")
+        val engine = MockEngine { req ->
+            val path = req.url.encodedPath
+            when {
+                path == "/items" -> {
+                    val type = req.url.parameters["type"]
+                    val page = items.filter { type != null && it.type == type }
+                    respond("""{"data":${Json.encodeToString(ListSerializer(Item.serializer()), page)},"pages":1}""", HttpStatusCode.OK, json)
+                }
+                path.startsWith("/items/") -> {
+                    val item = items.firstOrNull { it.code == path.removePrefix("/items/") }
+                    if (item == null) respond("""{"error":{"code":404,"message":"nf"}}""", HttpStatusCode.NotFound, json)
+                    else respond("""{"data":${Json.encodeToString(Item.serializer(), item)}}""", HttpStatusCode.OK, json)
+                }
+                path == "/monsters/blue_slime" ->
+                    respond("""{"data":${Json.encodeToString(Monster.serializer(), slime())}}""", HttpStatusCode.OK, json)
+                path == "/my/bank/items" ->
+                    respond("""{"data":[{"code":"sticky_sword","quantity":1},{"code":"health_potion","quantity":50}],"pages":1}""", HttpStatusCode.OK, json)
+                path == "/simulation/fight" -> {
+                    val body = String(req.body.toByteArray())
+                    val sword = body.contains("sticky_sword")
+                    val potion = body.contains("health_potion")
+                    val one = if (sword && potion) """{"result":"win","turns":20}"""
+                    else {
+                        val left = if (sword) 36 else 108
+                        """{"result":"loss","turns":30,"logs":["Fight start: Ront vs Blue Slime HP: 120/120","Blue Slime HP: $left/120"]}"""
+                    }
+                    val wins = if (sword && potion) 20 else 0
+                    respond("""{"data":{"results":[${List(20) { one }.joinToString(",")}],"wins":$wins,"losses":${20 - wins},"winrate":${wins * 5}}}""", HttpStatusCode.OK, json)
+                }
+                else -> respond("""{"data":[],"pages":1}""", HttpStatusCode.OK, json)
+            }
+        }
+        val client = ArtifactsMMOClient(token = "t", baseUrl = "http://test", engine = engine)
+        val bank = BankState(client, this)
+        bank.refresh()
+        val helper = ActionHelper(client, ContentCache(client.content), bank)
+        val store = KnownLoadoutStore(File.createTempFile("gear-beam", ".json").also { it.delete(); it.deleteOnExit() })
+        val char = character().copy(
+            weaponSlot = "fishing_rod", attackAir = 0, criticalStrike = 0, wisdom = 75,
+            utility1Slot = "health_potion", utility1SlotQuantity = 50,
+        )
+
+        val result = GearOptimizer(helper, store).optimize(char, "blue_slime")
+
+        assertEquals("sticky_sword", result.targetLoadout["weapon"])
+        assertEquals("health_potion", result.targetUtilities["utility1"]?.first)
+        assertEquals(1.0, result.optimizedScore.winRate)
+    }
+
+    private fun slime() = Monster(
+        name = "Blue Slime", code = "blue_slime", level = 6, type = "normal", hp = 120,
+        attackFire = 0, attackEarth = 0, attackWater = 8, attackAir = 0,
+        resFire = 0, resEarth = 0, resWater = 25, resAir = 0, criticalStrike = 0, initiative = 0,
+        effects = emptyList(), minGold = 0, maxGold = 0, drops = emptyList()
+    )
+
     private fun item(code: String, type: String, level: Int, vararg effects: SimpleEffect) = Item(
         name = code, code = code, level = level, type = type, subtype = "", description = "",
         effects = effects.toList(), tradeable = true

@@ -28,6 +28,7 @@ class GroupFightTest {
         var provisioning = 0
         var maxConcurrentProvisioning = 0
         val onSite = mutableSetOf<String>()
+        var lose = false
         override suspend fun provision(character: String, plan: MemberPlan, status: (String) -> Unit) {
             provisioned += character
             provisioning++
@@ -40,7 +41,7 @@ class GroupFightTest {
                 if (!onSite.containsAll(task.participantNames)) return StepResult.Waiting
                 fights += character to task.participantNames
                 delay(5_000) // fight cooldown
-                StepResult.FightWon(10, 5)
+                if (lose) StepResult.FightLost("lost") else StepResult.FightWon(10, 5)
             } else {
                 onSite += character
                 StepResult.Waiting
@@ -54,11 +55,11 @@ class GroupFightTest {
         override suspend fun put(settings: CharacterSettings) {}
     }
 
-    private class Harness(scope: TestScope) {
+    private class Harness(scope: TestScope, deathLimit: Int = 9) {
         val clock = { scope.testScheduler.currentTime }
         val queue = FakeTaskQueue(clock)
         val ops = FakeBossOps()
-        val boss = BossFightExecutor(ops, queue, GroupCoordinator())
+        val boss = BossFightExecutor(ops, queue, GroupCoordinator(), deathLimit)
         val workers = listOf("alice", "bob", "carol").map { name ->
             CharacterWorker(
                 character = name, queue = queue, executors = { boss }, settings = Settings(),
@@ -68,10 +69,10 @@ class GroupFightTest {
         }
     }
 
-    private fun bossTask(stop: StopCondition? = null) = NewTask(
+    private fun bossTask(stop: StopCondition? = null, raidCode: String? = null) = NewTask(
         type = "boss_fight",
         spec = TaskSpec.BossFight("lich", plans = mapOf("alice" to MemberPlan(foodCode = "fish", foodQuantity = 5),
-            "bob" to MemberPlan(), "carol" to MemberPlan())).toJson(),
+            "bob" to MemberPlan(), "carol" to MemberPlan()), raidCode = raidCode).toJson(),
         source = TaskSource.RAID, stopCondition = stop,
     )
 
@@ -130,5 +131,15 @@ class GroupFightTest {
         advance(30_000)
         assertTrue(h.ops.fights.isEmpty())
         assertTrue(h.workers[0].status.value.message.startsWith("Waiting for group: 2/3"))
+    }
+
+    @Test
+    fun `boss groups fail after repeated losses`() = runTest {
+        val boss = Harness(this, deathLimit = 2).also { it.ops.lose = true }
+        val g = boss.queue.enqueueGroup(bossTask(), listOf(GroupSlot("alice"), GroupSlot("bob"), GroupSlot("carol")))!!
+        boss.workers.forEach { it.start(backgroundScope) }
+        advance(120_000)
+        assertTrue(boss.queue.group(g.parent.id)!!.parent.status.isTerminal)
+        assertEquals(2, boss.ops.fights.size)
     }
 }

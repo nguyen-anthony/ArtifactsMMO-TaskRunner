@@ -145,8 +145,8 @@ class ActionService(transport: ApiTransport) : BaseApiService(transport) {
     /**
      * Recycle an item
      */
-    suspend fun recycle(characterName: String, itemCode: String, quantity: Int = 1): RecyclingData {
-        val body = RecycleRequest(code = itemCode, quantity = quantity)
+    suspend fun recycle(characterName: String, itemCode: String, quantity: Int = 1, enhanced: Boolean = false): RecyclingData {
+        val body = RecycleRequest(code = itemCode, quantity = quantity, enhanced = enhanced)
         return post<ApiResponse<RecyclingData>>("/my/$characterName/action/recycling", body).data
     }
 }

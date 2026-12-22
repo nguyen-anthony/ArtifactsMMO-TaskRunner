@@ -73,7 +73,9 @@ data class DeleteItemData(
 @Serializable
 data class RecycleRequest(
     val code: String,
-    val quantity: Int = 1
+    val quantity: Int = 1,
+    /** Enhanced recycling: costs the character gold for more recovered materials. */
+    val enhanced: Boolean = false,
 )
 
 @Serializable
@@ -125,6 +127,16 @@ data class Bank(
     val expansions: Int,
     @SerialName("next_expansion_cost") val nextExpansionCost: Int,
     val gold: Int
+)
+
+@Serializable
+data class BankExpansionPrice(val price: Int)
+
+@Serializable
+data class BankExpansionData(
+    val cooldown: Cooldown,
+    val transaction: BankExpansionPrice,
+    val character: Character,
 )
 
 @Serializable

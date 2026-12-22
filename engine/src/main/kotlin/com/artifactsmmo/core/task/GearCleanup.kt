@@ -14,6 +14,12 @@ data class CleanupConfig(
     val spares: Int = 0,
     /** Also keep items a character will be able to use within this many levels. */
     val lookaheadLevels: Int = 5,
+    /**
+     * Gear at least this many levels below every character is obsolete once a higher-level owned
+     * item of the same slot that everyone can wear has at least its hp and matches its non-combat
+     * stats (wisdom, prospecting, cooldowns, inventory space). 0 = strict dominance only.
+     */
+    val outlevelMargin: Int = 15,
     /** Never clean these up. */
     val keep: List<String> = emptyList(),
     /** Keep gear that's an ingredient of another recipe (e.g. dreadful_staff -> greater_dreadful_staff). */
@@ -39,6 +45,7 @@ data class CleanupConfig(
         types = types.filter { it in GEAR_TYPES }.distinct(),
         spares = spares.coerceAtLeast(0),
         lookaheadLevels = lookaheadLevels.coerceIn(0, 50),
+        outlevelMargin = outlevelMargin.coerceIn(0, 50),
         keep = keep.map(String::trim).filter(String::isNotEmpty).distinct(),
         resourceGearMargin = resourceGearMargin.coerceIn(0, 50),
         resourceFoodMargin = resourceFoodMargin.coerceIn(0, 50),
@@ -156,6 +163,27 @@ object GearCleanup {
 
     private const val CRIT = "critical_strike"
 
+    /** Stats used outside combat: an outleveled item is only replaceable when these are covered. */
+    fun isUtilityStat(effect: String) =
+        effect == "wisdom" || effect == "prospecting" || effect == "inventory_space" || isLowerBetter(effect)
+
+    /**
+     * Outleveled rule (see [CleanupConfig.outlevelMargin]): [b] replaces the old item [a] when it's
+     * higher level, has at least [a]'s hp and is at least as good on every non-combat stat. Combat
+     * stats (incl. threat) aren't compared: gear that far below everyone is outclassed in combat.
+     */
+    fun outclasses(b: Item, a: Item): Boolean {
+        if (b.code == a.code || b.type != a.type || b.level <= a.level) return false
+        val eb = b.effects.associate { it.code to it.value }
+        val ea = a.effects.associate { it.code to it.value }
+        if ((eb["hp"] ?: 0) < (ea["hp"] ?: 0)) return false
+        return (eb.keys + ea.keys).filter(::isUtilityStat).all { code ->
+            val vb = eb[code] ?: 0
+            val va = ea[code] ?: 0
+            if (isLowerBetter(code)) vb <= va else vb >= va
+        }
+    }
+
     /**
      * Expected attack per element is `attack × (1 + 0.5 × crit)`, crit capped at 100% and including
      * whatever crit the rest of the gear adds. The difference is piecewise linear in that extra crit,
@@ -219,6 +247,12 @@ object GearCleanup {
         val ownedItems = candidates.filter { it.code in pool }
         val byType = ownedItems.groupBy { it.type }
 
+        // Outleveled: far below every character, replaceable by gear everyone can wear now.
+        val minLevel = holders.minOfOrNull { it.level }
+        fun outleveled(a: Item) = cfg.outlevelMargin > 0 && minLevel != null && a.level + cfg.outlevelMargin <= minLevel
+        fun beats(b: Item, a: Item) = dominates(b, a) ||
+            (outleveled(a) && outclasses(b, a) && !dominates(a, b) && holders.all { canUse(it, b) })
+
         val remaining = pool.toMutableMap()
         val kept = mutableMapOf<String, Int>()
         val keptFor = mutableMapOf<String, MutableSet<String>>()
@@ -235,7 +269,7 @@ object GearCleanup {
                             remaining.getValue(it.code) > 0 && canUse(h, it, boost) &&
                                 !(distinct && it.code in taken) && (boost == 0 || !canUse(h, it))
                         }
-                        val frontier = usable.filter { u -> usable.none { o -> dominates(o, u) } }
+                        val frontier = usable.filter { u -> usable.none { o -> beats(o, u) } }
                         for (f in frontier) {
                             remaining[f.code] = remaining.getValue(f.code) - 1
                             kept.merge(f.code, 1, Int::plus)
@@ -253,7 +287,7 @@ object GearCleanup {
         val keepList = cfg.keep.toSet()
 
         val rows = ownedItems.mapNotNull { a ->
-            val beaters = ownedItems.filter { dominates(it, a) }
+            val beaters = ownedItems.filter { beats(it, a) }
             if (beaters.isEmpty()) return@mapNotNull null
             val code = a.code
             val total = pool.getValue(code)

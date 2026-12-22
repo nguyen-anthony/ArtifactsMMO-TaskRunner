@@ -152,6 +152,11 @@ class Engine(
         helper.taskMasterConfig = runCatching { configs.taskMaster() }.getOrElse { helper.taskMasterConfig }
     }
 
+    /** Re-read the account drop discard list (on start and whenever it's saved). */
+    suspend fun reloadDiscard() {
+        helper.discardConfig = runCatching { configs.discard() }.getOrElse { helper.discardConfig }
+    }
+
     /** Obsolete gear report; queues recycles when auto-recycle is on (every 10 minutes). */
     val cleanup = CleanupProducer(
         queue, configs,
@@ -250,6 +255,7 @@ class Engine(
         reloadGearFocus()
         reloadFood()
         reloadTaskMaster()
+        reloadDiscard()
         MonsterProfileStore.load()
         TeleportPotionStore.load()
         characters = client.characters.getMyCharacters().map { it.name }

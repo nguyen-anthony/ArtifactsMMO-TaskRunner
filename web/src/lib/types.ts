@@ -28,13 +28,16 @@ export type DropStrategy = 'COOK_AND_USE' | 'COOK_AND_BANK' | 'BANK_RAW'
 
 export type TaskSpec =
   | { kind: 'campaign_run'; runId: string; helperId?: string | null }
-  | { kind: 'gather'; skill: string; resourceCode: string; resourceName?: string; targetItemCode?: string; cookBeforeDeposit?: boolean; gearFocus?: GearFocus }
-  | { kind: 'fight'; monsterCode: string; monsterName?: string; equip?: EquipPlan[]; utilities?: UtilityPlan[]; loadoutOptimized?: boolean; defaultDropStrategy?: DropStrategy }
-  | { kind: 'craft'; skill: string; itemCode: string; itemName?: string; mode: 'RECYCLE' | 'BANK'; targetQuantity?: number }
+  | { kind: 'gather'; skill: string; resourceCode: string; resourceName?: string; targetItemCode?: string; cookBeforeDeposit?: boolean; gearFocus?: GearFocus; keepItems?: string[] }
+  | { kind: 'fight'; monsterCode: string; monsterName?: string; equip?: EquipPlan[]; utilities?: UtilityPlan[]; loadoutOptimized?: boolean; defaultDropStrategy?: DropStrategy; discardItems?: string[]; keepItems?: string[] }
+  | { kind: 'craft'; skill: string; itemCode: string; itemName?: string; mode: 'RECYCLE' | 'BANK'; targetQuantity?: number; enhancedRecycle?: boolean }
   | { kind: 'task_master'; taskType: 'items' | 'monsters' }
   | { kind: 'bank_withdraw'; itemCode: string; quantity: number }
   | { kind: 'bank_recycle'; itemCode: string; quantity: number; craftSkill: string; itemName?: string }
   | { kind: 'bank_delete'; itemCode: string; quantity: number; itemName?: string }
+  | { kind: 'bank_use'; itemCode: string; quantity: number; itemName?: string }
+  | { kind: 'bank_expand'; count: number; maxCost?: number }
+  | { kind: 'task_exchange'; count: number; keepCoins?: number }
   | { kind: 'inventory_deposit'; itemCode: string; quantity: number }
   | { kind: 'inventory_recycle'; itemCode: string; quantity: number; craftSkill: string }
   | { kind: 'bulk_bank_withdraw'; items: ItemQty[] }
@@ -47,7 +50,7 @@ export type TaskSpec =
   | { kind: 'boss_fight'; monsterCode: string; monsterName?: string; plans?: Record<string, MemberPlan>; raidCode?: string; eventCode?: string; eventMap?: EventMap }
   | { kind: 'event_gather'; eventCode: string; resourceCode: string; skill: string; map: EventMap }
   | { kind: 'event_npc'; eventCode: string; npcCode: string; map: EventMap; sell?: ItemQty[]; buy?: ItemQty[]; npcName?: string }
-  | { kind: 'event_fight'; eventCode: string; monsterCode: string; map: EventMap; monsterName?: string; equip?: EquipPlan[]; utilities?: UtilityPlan[] }
+  | { kind: 'event_fight'; eventCode: string; monsterCode: string; map: EventMap; monsterName?: string; equip?: EquipPlan[]; utilities?: UtilityPlan[]; discardItems?: string[]; keepItems?: string[] }
   | { kind: 'daily_offering'; categories?: string[]; offeringId?: string | null }
   | { kind: 'toolkit_sync' }
   /** Sell from the bank on the GE. price = fixed price, or the floor when undercut is on. */
@@ -230,7 +233,7 @@ export interface RateWindow { limit: number; windowMillis: number; used: number 
 export interface Catalog {
   // `reachable`: at least one tile the account can get to (achievement-locked areas and
   // event-only spawns are false).
-  monsters: { code: string; name: string; level: number; type: string; reachable: boolean }[]
+  monsters: { code: string; name: string; level: number; type: string; reachable: boolean; drops?: string[] }[]
   resources: { code: string; name: string; skill: string; level: number; reachable: boolean }[]
   items: { code: string; name: string; level: number; type: string; craftSkill?: string }[]
   /** `contentType`: what the event spawns ('monster' | 'resource' | 'npc'). */
@@ -257,14 +260,16 @@ export interface GearFocusConfig { prospectFor: string[] }
 
 /** Mirrors engine `TaskMasterConfig` (config kind `task_master`): item tasks to cancel and re-roll. */
 export interface TaskMasterConfig { skipItems: string[]; skipIngredients: boolean }
+/** Mirrors engine `DiscardConfig` (config kind `discard`): drops deleted instead of banked. */
+export interface DiscardConfig { items: string[]; fights: boolean; gathering: boolean }
+/** One item task the Task Master can hand out (GET /api/task-master-config/tasks). */
+export interface ItemTaskDef { code: string; level: number; skill: string | null; minQuantity: number; maxQuantity: number }
 /** Mirrors engine `FoodConfig` (config kind `food`, key `default`). maxFood 0 = no cap. */
 export interface FoodConfig {
   adaptive: boolean
   lootReserveFights: number
   minFood: number
   maxFood: number
-  /** Food carried for this many fights when food runs out before loot room (0 = fill the room). */
-  fightsPerTrip: number
   healSafety: number
   restWhenCheaper: boolean
 }
@@ -297,6 +302,7 @@ export interface CleanupConfig {
   types: string[]
   spares: number
   lookaheadLevels: number
+  outlevelMargin: number
   keep: string[]
   protectIngredients: boolean
   protectLoadouts: boolean

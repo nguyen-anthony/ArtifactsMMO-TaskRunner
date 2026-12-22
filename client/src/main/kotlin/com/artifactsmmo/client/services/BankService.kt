@@ -72,7 +72,7 @@ class BankService(transport: ApiTransport) : BaseApiService(transport) {
     /**
      * Buy a bank expansion
      */
-    suspend fun buyExpansion(characterName: String): Character {
-        return post<ApiResponse<Character>>("/my/$characterName/action/bank/buy_expansion").data
+    suspend fun buyExpansion(characterName: String): BankExpansionData {
+        return post<ApiResponse<BankExpansionData>>("/my/$characterName/action/bank/buy_expansion").data
     }
 }

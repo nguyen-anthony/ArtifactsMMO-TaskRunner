@@ -69,8 +69,38 @@ class ContentCache(private val contentService: ContentService) {
     ) {
         completedAchievements = completedAchievementCodes
         val raw = loadMapFile(mapFile) ?: fetchMapsFromApi()
+        rawMaps = raw
         setMaps(accessibleTiles(raw, completedAchievementCodes))
     }
+
+    /** Every tile from the last [preWarmMaps], including achievement-locked ones. */
+    @Volatile
+    private var rawMaps: List<MapInfo> = emptyList()
+
+    /**
+     * Re-filter the tiles after achievements changed (e.g. clean_the_lab unlocked the Rosenblood
+     * room). Returns true when the accessible tile set was rebuilt.
+     */
+    fun updateAchievements(codes: Set<String>): Boolean {
+        if (codes == completedAchievements) return false
+        completedAchievements = codes
+        if (rawMaps.isEmpty()) return false
+        setMaps(accessibleTiles(rawMaps, codes))
+        return true
+    }
+
+    /**
+     * Achievements still missing for any tile with this content, e.g. `rosenblood` ->
+     * [clean_the_lab]. Empty when no such locked tile exists.
+     */
+    fun missingAchievementsFor(contentType: String, contentCode: String?): List<String> =
+        rawMaps.filter { m ->
+            m.interactions.content?.let { it.type == contentType && (contentCode == null || it.code == contentCode) } == true
+        }.flatMap { m ->
+            m.access.conditions.orEmpty()
+                .filter { it.operator == "achievement_unlocked" && it.code !in completedAchievements }
+                .map { it.code }
+        }.distinct()
 
     companion object {
         /** The access filter described on [preWarmMaps]. */

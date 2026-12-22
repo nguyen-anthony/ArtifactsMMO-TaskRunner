@@ -26,6 +26,7 @@ object SpecMapper {
                 GearFocus.PROSPECTING -> StatGearOptimizer.Focus.PROSPECTING
                 GearFocus.WISDOM -> StatGearOptimizer.Focus.WISDOM
             },
+            keepItems = spec.keepItems,
         )
         is TaskSpec.Fight -> TaskType.Fight(
             monsterCode = spec.monsterCode, monsterName = spec.monsterName,
@@ -34,16 +35,20 @@ object SpecMapper {
             loadoutOptimized = spec.loadoutOptimized,
             dropStrategies = spec.dropStrategies.mapValues { LegacyDropStrategy.valueOf(it.value.name) },
             defaultDropStrategy = LegacyDropStrategy.valueOf(spec.defaultDropStrategy.name),
+            discardItems = spec.discardItems, keepItems = spec.keepItems,
         )
         is TaskSpec.Craft -> TaskType.Craft(
             skill = spec.skill, itemCode = spec.itemCode, itemName = spec.itemName,
             mode = LegacyCraftMode.valueOf(spec.mode.name), targetQuantity = spec.targetQuantity,
-            craftedSoFar = craftedSoFar,
+            craftedSoFar = craftedSoFar, enhancedRecycle = spec.enhancedRecycle,
         )
         is TaskSpec.TaskMaster -> TaskType.TaskMaster(spec.taskType)
         is TaskSpec.BankWithdraw -> TaskType.BankWithdraw(spec.itemCode, spec.itemName, spec.quantity)
         is TaskSpec.BankRecycle -> TaskType.BankRecycle(spec.itemCode, spec.itemName, spec.quantity, spec.craftSkill, recycledSoFar)
         is TaskSpec.BankDelete -> TaskType.BankDelete(spec.itemCode, spec.itemName, spec.quantity, recycledSoFar)
+        is TaskSpec.BankUse -> TaskType.BankUse(spec.itemCode, spec.itemName, spec.quantity, recycledSoFar)
+        is TaskSpec.BankExpand -> TaskType.BankExpand(spec.count, spec.maxCost, recycledSoFar)
+        is TaskSpec.TaskExchange -> TaskType.TaskExchange(spec.count, spec.keepCoins, recycledSoFar)
         is TaskSpec.InventoryDeposit -> TaskType.InventoryDeposit(spec.itemCode, spec.itemName, spec.quantity)
         is TaskSpec.InventoryRecycle -> TaskType.InventoryRecycle(spec.itemCode, spec.itemName, spec.quantity, spec.craftSkill)
         is TaskSpec.BulkBankWithdraw -> TaskType.BulkBankWithdraw(spec.items.map { SimpleItem(it.code, it.quantity) })
@@ -68,6 +73,7 @@ object SpecMapper {
             utilityActions = spec.utilities.map { GearOptimizer.UtilityEquipAction(it.slot, it.itemCode, it.quantity, it.source) },
             dropStrategies = spec.dropStrategies.mapValues { LegacyDropStrategy.valueOf(it.value.name) },
             defaultDropStrategy = LegacyDropStrategy.valueOf(spec.defaultDropStrategy.name),
+            discardItems = spec.discardItems, keepItems = spec.keepItems,
         )
         is TaskSpec.BossFight -> error("Boss fights need group context; use SpecMapper.bossFight")
         is TaskSpec.DailyOffering -> error("Daily offerings have a dedicated executor")

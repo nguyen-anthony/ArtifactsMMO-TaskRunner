@@ -45,6 +45,36 @@ class ActionHelper(
     internal var completedAchievements: Set<String> = emptySet()
     internal val teleportAdvisor = TeleportAdvisor(contentCache, bankState)
 
+    @Volatile private var lastAchievementRefreshMillis = 0L
+
+    /** Re-read the account's achievements (at most once per [minIntervalMillis]); true when the map changed. */
+    suspend fun refreshAchievements(minIntervalMillis: Long = 5 * 60_000L): Boolean {
+        val now = System.currentTimeMillis()
+        if (now - lastAchievementRefreshMillis < minIntervalMillis) return false
+        lastAchievementRefreshMillis = now
+        val codes = runCatching {
+            client.account.getCompletedAchievementCodes(client.account.getMyDetails().username)
+        }.getOrNull() ?: return false
+        if (!contentCache.updateAchievements(codes)) return false
+        completedAchievements = codes
+        return true
+    }
+
+    /**
+     * Result for "no reachable tile of [contentCode]". When the tile exists but is locked behind
+     * achievements, re-check the account's achievements (at most every 5 minutes): if that
+     * unlocked it, the caller retries; otherwise fail with the lock reason.
+     */
+    suspend fun locationMissing(contentType: String, contentCode: String, label: String = contentCode): StepResult {
+        if (contentCache.missingAchievementsFor(contentType, contentCode).isEmpty()) {
+            return StepResult.Error("No $label locations found on map")
+        }
+        refreshAchievements()
+        val missing = contentCache.missingAchievementsFor(contentType, contentCode)
+        if (missing.isEmpty()) return StepResult.Waiting
+        return StepResult.Failed("$label is locked: the account needs achievement ${missing.joinToString(", ")} to enter its tile")
+    }
+
     /**
      * Current tool kit allocation (set by the tool kit producer; null = disabled). When it
      * manages a skill, [findReadyMadeToolInBank] only hands a character its assigned tool.
@@ -65,6 +95,28 @@ class ActionHelper(
 
     /** Task Master item-task skip list (loaded by the engine). */
     @Volatile var taskMasterConfig: TaskMasterConfig = TaskMasterConfig()
+
+    /** Account-wide drop discard list (loaded by the engine; see [DropDiscard]). */
+    @Volatile var discardConfig: DiscardConfig = DiscardConfig()
+
+    /**
+     * Delete every inventory stack whose code is in [codes] (one action per item code), skipping
+     * protected item types. Returns the updated character (unchanged when nothing was deleted).
+     */
+    suspend fun discardFromInventory(name: String, char: Character, codes: Set<String>, onStatus: (String) -> Unit = {}): Character {
+        if (codes.isEmpty()) return char
+        val present = char.inventory.filter { it.quantity > 0 && it.code in codes }.map { it.code }.toSet()
+        val deletable = present.filter { code ->
+            DropDiscard.deletable(runCatching { contentCache.getItemOrNull(code) }.getOrNull())
+        }.toSet()
+        val stacks = DropDiscard.stacks(char, codes) { it in deletable }
+        var current = char
+        for (stack in stacks) {
+            onStatus("Discarding ${stack.quantity}x ${stack.code}...")
+            current = deleteItem(name, stack.code, stack.quantity)
+        }
+        return current
+    }
 
     /** Bank quantity of [itemCode] that Task Master may use (above its reserve). */
     fun bankQuantityAboveReserve(itemCode: String): Int =
@@ -155,7 +207,7 @@ class ActionHelper(
             when (c.operator) {
                 "achievement_unlocked" -> c.code in completedAchievements
                 "cost" -> if (c.code == "gold") c.value <= goldAvailable else have(c.code) >= c.value
-                "has_item" -> have(c.code) >= c.value
+                "has_item" -> getHeldQuantity(char, c.code) + (if (itemsFromBank) bankState.getQuantity(c.code) else 0) >= c.value
                 else -> false
             }
         }
@@ -440,7 +492,7 @@ class ActionHelper(
                 }
                 "has_item" -> {
                     val required = condition.value
-                    val inInventory = getItemQuantity(char, condition.code)
+                    val inInventory = getHeldQuantity(char, condition.code)
                     if (inInventory >= required) continue
                     val deficit = required - inInventory
                     val inBank = bankState.getQuantity(condition.code)
@@ -538,6 +590,14 @@ class ActionHelper(
         return char.inventory.filter { it.code == itemCode }.sumOf { it.quantity }
     }
 
+    /** Inventory plus equipped copies: a `has_item` gate (e.g. cultist_cloak) accepts either. */
+    fun getHeldQuantity(char: Character, itemCode: String): Int {
+        val equipped = HELD_SLOTS.count { getEquippedInSlot(char, it) == itemCode } +
+            (if (char.utility1Slot == itemCode) char.utility1SlotQuantity else 0) +
+            (if (char.utility2Slot == itemCode) char.utility2SlotQuantity else 0)
+        return getItemQuantity(char, itemCode) + equipped
+    }
+
     // ── Banking ──
 
     /**
@@ -570,6 +630,9 @@ class ActionHelper(
         return char
     }
 
+    /** Skill tools (axe, pickaxe, rod, gloves, …) belong to the character's tool kit; never bank them as loot. */
+    suspend fun isTool(code: String): Boolean = contentCache.getItemOrNull(code)?.subtype == "tool"
+
     /**
      * Deposit everything in inventory except [keep] and gathering tools, in one bank visit.
      * Unlike [bankDepositAll] this also banks unequipped gear (weapons, armour, …) — used at
@@ -577,8 +640,7 @@ class ActionHelper(
      */
     suspend fun depositInventoryExcept(name: String, keep: Set<String>, existingChar: Character? = null): Character {
         suspend fun depositable(c: Character) = c.inventory.filter { slot ->
-            slot.quantity > 0 && slot.code.isNotEmpty() && slot.code !in keep &&
-                contentCache.getItemOrNull(slot.code)?.subtype != "tool"
+            slot.quantity > 0 && slot.code.isNotEmpty() && slot.code !in keep && !isTool(slot.code)
         }
         var char = existingChar ?: refreshCharacter(name)
         if (depositable(char).isEmpty()) return char
@@ -687,8 +749,8 @@ class ActionHelper(
      * Recycle items at a workshop. Character must be at the appropriate workshop.
      * Returns the recycling result including recovered materials.
      */
-    suspend fun recycle(name: String, itemCode: String, quantity: Int = 1): com.artifactsmmo.client.models.RecyclingData {
-        val result = client.actions.recycle(name, itemCode, quantity)
+    suspend fun recycle(name: String, itemCode: String, quantity: Int = 1, enhanced: Boolean = false): com.artifactsmmo.client.models.RecyclingData {
+        val result = client.actions.recycle(name, itemCode, quantity, enhanced)
         waitForCooldown(result.cooldown.expiration)
         return result
     }
@@ -948,6 +1010,17 @@ class ActionHelper(
 
     /** Gold in the bank (API call; the item snapshot doesn't track gold). */
     suspend fun getBankGold(): Int = client.bank.getBankDetails().gold
+
+    /** Bank capacity, expansions, next expansion price and gold (API call). */
+    suspend fun getBankDetails() = client.bank.getBankDetails()
+
+    /** Move to the bank and buy one 20-slot expansion with the character's gold. */
+    suspend fun buyBankExpansion(name: String, char: Character): Character {
+        navigateToBank(name, char)
+        val result = client.bank.buyExpansion(name)
+        waitForCooldown(result.cooldown.expiration)
+        return result.character
+    }
 
     /** Move to the bank and deposit [quantity] gold (capped at what the character carries). */
     suspend fun bankDepositGold(name: String, quantity: Int): Character {
@@ -1823,6 +1896,11 @@ class ActionHelper(
     )
 
     companion object {
+        private val HELD_SLOTS = listOf(
+            "weapon", "shield", "helmet", "body_armor", "leg_armor", "boots", "ring1", "ring2",
+            "amulet", "artifact1", "artifact2", "artifact3", "rune",
+        )
+
         /** Food never eaten in combat (too valuable or crafting-only). */
         internal val FOOD_EXCLUDED_FROM_COMBAT = setOf("coconut", "lava_fish", "apple")
 
@@ -2764,6 +2842,13 @@ class ActionHelper(
      */
     suspend fun completeTask(name: String): com.artifactsmmo.client.models.RewardData {
         val result = client.tasks.completeTask(name)
+        waitForCooldown(result.cooldown.expiration)
+        return result
+    }
+
+    /** Exchange tasks coins for a random reward. Character must be at a tasks_master tile. */
+    suspend fun exchangeTaskCoins(name: String): com.artifactsmmo.client.models.RewardData {
+        val result = client.tasks.exchangeTaskCoins(name)
         waitForCooldown(result.cooldown.expiration)
         return result
     }

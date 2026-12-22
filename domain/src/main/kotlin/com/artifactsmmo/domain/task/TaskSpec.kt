@@ -33,6 +33,8 @@ sealed class TaskSpec {
         val cookBeforeDeposit: Boolean = false,
         /** Which stat the non-tool gear favours (AUTO = decided from the resource's drops). */
         val gearFocus: GearFocus = GearFocus.AUTO,
+        /** Items never discarded by this task, even when on the account discard list. */
+        val keepItems: List<String> = emptyList(),
     ) : TaskSpec()
 
     @Serializable @SerialName("fight")
@@ -46,6 +48,10 @@ sealed class TaskSpec {
         val loadoutOptimized: Boolean = false,
         val dropStrategies: Map<String, DropStrategy> = emptyMap(),
         val defaultDropStrategy: DropStrategy = DropStrategy.BANK_RAW,
+        /** Drops deleted instead of banked, on top of the account discard list. */
+        val discardItems: List<String> = emptyList(),
+        /** Drops always kept, even when on the account discard list. */
+        val keepItems: List<String> = emptyList(),
     ) : TaskSpec()
 
     @Serializable @SerialName("craft")
@@ -55,6 +61,8 @@ sealed class TaskSpec {
         val itemName: String = itemCode,
         val mode: CraftMode,
         val targetQuantity: Int = 0,
+        /** RECYCLE mode: pay gold for enhanced recycling (more materials back). */
+        val enhancedRecycle: Boolean = false,
     ) : TaskSpec()
 
     @Serializable @SerialName("task_master")
@@ -72,6 +80,24 @@ sealed class TaskSpec {
     /** Withdraw from the bank and permanently delete, in inventory-sized batches. */
     @Serializable @SerialName("bank_delete")
     data class BankDelete(val itemCode: String, val quantity: Int, val itemName: String = itemCode) : TaskSpec()
+
+    /** Withdraw consumables from the bank and use them (food, gem bags, …), in inventory-sized batches. */
+    @Serializable @SerialName("bank_use")
+    data class BankUse(val itemCode: String, val quantity: Int, val itemName: String = itemCode) : TaskSpec()
+
+    /**
+     * Buy [count] 20-slot bank expansions (gold withdrawn from the bank as needed). Stops
+     * before buying one whose price exceeds [maxCost] (0 = no cap).
+     */
+    @Serializable @SerialName("bank_expand")
+    data class BankExpand(val count: Int = 1, val maxCost: Int = 0) : TaskSpec()
+
+    /**
+     * Exchange tasks coins at a Task Master for [count] random rewards (coins withdrawn from
+     * the bank, never dipping the bank below [keepCoins]); rewards are banked.
+     */
+    @Serializable @SerialName("task_exchange")
+    data class TaskExchange(val count: Int = 1, val keepCoins: Int = 0) : TaskSpec()
 
     @Serializable @SerialName("inventory_deposit")
     data class InventoryDeposit(val itemCode: String, val quantity: Int, val itemName: String = itemCode) : TaskSpec()
@@ -156,6 +182,8 @@ sealed class TaskSpec {
         val utilities: List<UtilityPlan> = emptyList(),
         val dropStrategies: Map<String, DropStrategy> = emptyMap(),
         val defaultDropStrategy: DropStrategy = DropStrategy.BANK_RAW,
+        val discardItems: List<String> = emptyList(),
+        val keepItems: List<String> = emptyList(),
     ) : TaskSpec()
 
     /**
@@ -250,7 +278,8 @@ sealed class TaskSpec {
         private val TYPE_NAMES = mapOf(
             "CampaignRun" to "campaign_run",
             "Gather" to "gather", "Fight" to "fight", "Craft" to "craft", "TaskMaster" to "task_master",
-            "BankWithdraw" to "bank_withdraw", "BankRecycle" to "bank_recycle", "BankDelete" to "bank_delete",
+            "BankWithdraw" to "bank_withdraw", "BankRecycle" to "bank_recycle", "BankDelete" to "bank_delete", "BankUse" to "bank_use",
+                        "BankExpand" to "bank_expand", "TaskExchange" to "task_exchange",
             "InventoryDeposit" to "inventory_deposit", "InventoryRecycle" to "inventory_recycle",
             "BulkBankWithdraw" to "bulk_bank_withdraw", "BulkInventoryDeposit" to "bulk_inventory_deposit",
             "GoldDeposit" to "gold_deposit", "GoldWithdraw" to "gold_withdraw", "NpcBuy" to "npc_buy",

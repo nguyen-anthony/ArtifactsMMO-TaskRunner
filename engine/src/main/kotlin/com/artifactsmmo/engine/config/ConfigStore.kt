@@ -2,6 +2,7 @@ package com.artifactsmmo.engine.config
 
 import com.artifactsmmo.core.task.BankThreshold
 import com.artifactsmmo.core.task.CleanupConfig
+import com.artifactsmmo.core.task.DiscardConfig
 import com.artifactsmmo.core.task.EventConfig
 import com.artifactsmmo.core.task.FoodConfig
 import com.artifactsmmo.core.task.GeConfig
@@ -39,6 +40,7 @@ object ConfigKinds {
     const val CLEANUP = "cleanup"
     const val GE = "ge"
     const val TASK_MASTER = "task_master"
+    const val DISCARD = "discard"
     const val PROGRESSION = "progression"
     const val PROGRESSION_EXECUTION = "progression_execution"
 }
@@ -108,6 +110,15 @@ class TypedConfigs(private val store: ConfigStore) {
 
     suspend fun putTaskMaster(c: TaskMasterConfig) =
         store.put(ConfigKinds.TASK_MASTER, TaskMasterConfig.KEY, configJson.encodeToJsonElement(TaskMasterConfig.serializer(), c.sanitized()))
+
+    /** Account drop discard list; defaults (empty) when missing or unreadable. */
+    suspend fun discard(): DiscardConfig =
+        store.list(ConfigKinds.DISCARD)[DiscardConfig.KEY]
+            ?.let { runCatching { configJson.decodeFromJsonElement(DiscardConfig.serializer(), it) }.getOrNull() }
+            ?: DiscardConfig()
+
+    suspend fun putDiscard(c: DiscardConfig) =
+        store.put(ConfigKinds.DISCARD, DiscardConfig.KEY, configJson.encodeToJsonElement(DiscardConfig.serializer(), c.sanitized()))
 
     /** Fight food settings; defaults when missing or unreadable. */
     suspend fun food(): FoodConfig =

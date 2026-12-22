@@ -26,6 +26,7 @@ object FoodPlanner {
     /**
      * Food units to carry after a bank visit, or null when there's no data yet (or adaptive is off).
      * @param capacity free inventory units once loot is deposited (food already carried counts as free).
+     *   When food runs out before loot room does, the room is filled so bank trips are rare.
      */
     fun target(capacity: Int, stats: FightRates?, cfg: FoodConfig = FoodConfig()): Int? {
         if (!cfg.adaptive || stats == null || stats.fights < MIN_SAMPLES || capacity <= 0) return null
@@ -38,7 +39,7 @@ object FoodPlanner {
         val ideal = when {
             f <= 0.0 -> cfg.minFood
             // Food runs out first: filling the room only leaves no slack for stray items.
-            d <= f -> if (cfg.fightsPerTrip > 0) ceil(f * cfg.fightsPerTrip).toInt() else max
+            d <= f -> max
             else -> ceil(capacity * f / d).toInt()
         }
         return ideal.coerceAtMost(max).coerceAtLeast(minOf(cfg.minFood, max))

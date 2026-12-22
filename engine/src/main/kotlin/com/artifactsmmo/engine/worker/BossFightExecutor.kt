@@ -57,6 +57,22 @@ interface BossOps {
 /** [BossOps] backed by the existing, tuned FightingExecutor/ActionHelper logic. */
 class LegacyBossOps(private val helper: ActionHelper, private val fighting: FightingExecutor) : BossOps {
     override suspend fun provision(character: String, plan: MemberPlan, status: (String) -> Unit) {
+        // Dungeon keys first: without the entry cost the fight can't happen, so fail clearly
+        // before shuffling gear/potions (the bare withdraw 404 "Item not found" retried forever).
+        val entryKeys = plan.transitionCosts.filterKeys { it != "gold" }.filterValues { it > 0 }
+        if (entryKeys.isNotEmpty()) {
+            val char = helper.refreshCharacter(character)
+            for ((code, needed) in entryKeys) {
+                val have = helper.getItemQuantity(char, code)
+                val bank = helper.getBankItemQuantity(code)
+                if (have + bank < needed) {
+                    throw com.artifactsmmo.core.task.TransitionConditionUnsatisfiableException(
+                        "out of $code: need $needed, carrying $have, bank $bank"
+                    )
+                }
+            }
+        }
+
         // Clear the inventory of whatever the character was carrying before this fight (e.g.
         // gathering leftovers) down to just what THIS plan needs, so gear/utility/food/key
         // withdrawals below — and, crucially, the reserve-potion withdrawal at the end — have
@@ -91,15 +107,45 @@ class LegacyBossOps(private val helper: ActionHelper, private val fighting: Figh
         if (food != null && plan.foodQuantity > 0) {
             helper.bankWithdrawItems(character, listOf(SimpleItem(food, plan.foodQuantity)))
         }
-        // Gold stays on the character; the transition consumes it directly.
-        val keys = (plan.transitionCosts.entries + plan.spareKeys.entries)
-            .filter { it.key != "gold" }
-            .groupBy({ it.key }, { it.value })
-            .mapValues { it.value.sum() }
-        if (keys.isNotEmpty()) helper.bankWithdrawItems(character, keys.map { SimpleItem(it.key, it.value) })
+        // Gold stays on the character; the transition consumes it directly. The entry cost is
+        // required; spares are best-effort (other members may have taken the last copies).
+        withdrawKeys(character, plan.transitionCosts, required = true)
+        withdrawKeys(character, (plan.transitionCosts.keys + plan.spareKeys.keys).associateWith {
+            (plan.transitionCosts[it] ?: 0) + (plan.spareKeys[it] ?: 0)
+        }, required = false)
         // Reserves LAST: they fill whatever inventory room is left after everything else
         // above has claimed its share (see ActionHelper.withdrawReservePotions).
         if (plan.reservePotions.isNotEmpty()) helper.withdrawReservePotions(character, plan.reservePotions)
+    }
+
+    /**
+     * Tops each key up to [targets] (total carried). Short copies fail the task when [required]
+     * (no entry = no fight), else they're skipped.
+     */
+    private suspend fun withdrawKeys(character: String, targets: Map<String, Int>, required: Boolean) {
+        val char = helper.refreshCharacter(character)
+        for ((code, target) in targets) {
+            if (code == "gold") continue
+            val deficit = target - helper.getItemQuantity(char, code)
+            if (deficit <= 0) continue
+            val bankQty = helper.getBankItemQuantity(code)
+            val take = deficit.coerceAtMost(bankQty)
+            fun outOfKeys() = com.artifactsmmo.core.task.TransitionConditionUnsatisfiableException(
+                "out of $code: need $deficit more, bank $bankQty"
+            )
+            if (!required) {
+                if (take > 0) runCatching { helper.bankWithdrawItems(character, listOf(SimpleItem(code, take))) }
+                    .onFailure { rethrowCancellation(it) }
+                continue
+            }
+            if (take < deficit) throw outOfKeys()
+            try {
+                helper.bankWithdrawItems(character, listOf(SimpleItem(code, take)))
+            } catch (e: com.artifactsmmo.client.ArtifactsApiException) {
+                // 404 = another member took the last copies since the snapshot.
+                if (e.errorCode == 404) throw outOfKeys() else throw e
+            }
+        }
     }
 
     override suspend fun step(character: String, task: TaskType.BossFight,
@@ -177,6 +223,7 @@ class BossFightExecutor(
             // or raid staged but not open yet. Re-check the game state shortly.
             is StepResult.Waiting -> StepOutcome.Continue(3_000)
             is StepResult.Error -> { ctx.status("Error: ${r.message}"); StepOutcome.Continue(10_000) }
+            is StepResult.Failed -> StepOutcome.Fail(r.reason)
             else -> StepOutcome.Continue(3_000)
         }
     }

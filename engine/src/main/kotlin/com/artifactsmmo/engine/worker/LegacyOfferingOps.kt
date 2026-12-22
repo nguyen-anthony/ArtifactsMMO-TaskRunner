@@ -113,7 +113,7 @@ class LegacyOfferingOps(
         when (step) {
             is AcquireStep.Gather -> {
                 if (prepare) gathering.ensureBestTool(character, step.skill, status)
-                gathering.executeStep(character, TaskType.Gather(step.skill, step.resourceCode, step.resourceCode), status)
+                gathering.executeStep(character, TaskType.Gather(step.skill, step.resourceCode, step.resourceCode, keepItems = listOf(step.itemCode)), status)
             }
             is AcquireStep.Fight -> {
                 val planned = fightUtilities[character]?.takeIf { it.first == step.monsterCode }
@@ -125,7 +125,7 @@ class LegacyOfferingOps(
                     .getOrDefault(step.monsterCode)
                 fighting.executeStep(
                     character,
-                    TaskType.Fight(step.monsterCode, monsterName, utilityActions = utilities, loadoutOptimized = true),
+                    TaskType.Fight(step.monsterCode, monsterName, utilityActions = utilities, loadoutOptimized = true, keepItems = listOf(step.itemCode)),
                     status,
                 )
             }

@@ -20,8 +20,8 @@ data class RaidConfig(
     val tankOverride: String? = null,
     /** Dispatch this many minutes before the scheduled raid start. */
     val leadTimeMinutes: Int = 5,
-    /** Skip a party whose simulated win rate is below this (0.0 = never skip). */
-    val minWinRate: Double = 0.0,
+    /** Skip a party whose simulated win rate (win = survive 100 turns) is below this (0.0 = never skip). */
+    val minWinRate: Double = 0.5,
 ) {
     /** Configured parties: [parties], or the legacy single-party fields. */
     val allParties: List<EventGroupConfig>

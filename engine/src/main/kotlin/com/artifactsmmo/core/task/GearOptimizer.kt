@@ -77,6 +77,8 @@ class GearOptimizer(
         const val ANCHOR_WEAPONS = 2
         const val CANDIDATES_PER_ANCHOR = 4
         const val API_GEAR_FINALISTS = 3
+        /** Other gear finalists that get a utility pass when the chosen gear + potions still loses. */
+        const val UTILITY_ALTERNATIVE_FINALISTS = 2
         const val CACHE_VERIFY_MIN_WINRATE = 0.85
         const val UTILITY_MAX_QUANTITY = 100
         /**
@@ -93,7 +95,28 @@ class GearOptimizer(
         const val MAX_FIGHT_TURNS = 100.0
         /** Simulated per-kill time differences below this are noise. */
         const val CYCLE_SECONDS_TOLERANCE = 2.0
-        const val OPTIMIZER_VERSION = "loadout-beam-v3"
+        /** Drop-focus ranking: per-drop time differences below 2% are noise. */
+        const val DROP_FOCUS_RELATIVE_TOLERANCE = 0.02
+        /** Monster HP left in lost fights: differences below 2% of its max HP are noise. */
+        const val LOSS_MONSTER_HP_EPSILON = 0.02
+        const val OPTIMIZER_VERSION = "loadout-beam-v4"
+        /** Combat XP is 0 once the character is this many levels above the monster (API docs). */
+        const val NO_XP_LEVEL_GAP = 10
+        const val MAX_COMBAT_LEVEL = 50
+
+        /** True when fighting [monsterLevel] earns [charLevel] no combat XP. */
+        fun noCombatXp(charLevel: Int, monsterLevel: Int): Boolean =
+            charLevel >= MAX_COMBAT_LEVEL || charLevel - monsterLevel >= NO_XP_LEVEL_GAP
+
+        /** Drop chance multiplier: each prospecting point adds 0.1% (100 PP = 110%). */
+        fun dropMultiplier(prospecting: Int): Double = 1.0 + prospecting.coerceAtLeast(0) / 1000.0
+
+        /**
+         * The time the ranking minimises: seconds per kill, or — when the fight gives no XP and
+         * only drops matter — seconds per kill's worth of drops (prospecting shortens it).
+         */
+        fun rankSeconds(cycleSeconds: Double, prospecting: Int, dropFocus: Boolean): Double =
+            if (dropFocus && cycleSeconds < Double.MAX_VALUE) cycleSeconds / dropMultiplier(prospecting) else cycleSeconds
 
         /** Utility overrides that simulate both utility slots as empty. */
         val NO_UTILITIES: Map<String, String> = UTILITY_SLOT_NAMES.associateWith { "" }
@@ -144,6 +167,7 @@ class GearOptimizer(
             val hpLost = monsterHits * expectedIncoming
             val hpLostFraction = hpLost / stats.maxHp.coerceAtLeast(1)
             val safe = hpLostFraction <= SAFE_HP_LOSS_FRACTION && turns <= MAX_FIGHT_TURNS
+            val cycle = cycleSeconds(turns, stats.haste, hpLostFraction)
             return LoadoutHeuristic(
                 combatRatio = survivalTurns / killTurns.coerceAtLeast(1.0),
                 expectedDamage = expectedDamage,
@@ -152,9 +176,18 @@ class GearOptimizer(
                 utilityStats = stats.prospecting + stats.wisdom,
                 safe = safe,
                 hpLostFraction = hpLostFraction,
-                cycleSeconds = cycleSeconds(turns, stats.haste, hpLostFraction)
+                cycleSeconds = cycle,
+                rankSeconds = rankSeconds(cycle, stats.prospecting, noCombatXp(stats.level, monster.level)),
+                prospecting = stats.prospecting,
             )
         }
+
+        /**
+         * Boss/raid ranking value of a member's own damage: kills per second scale with damage,
+         * so with [dropFocus] (no combat XP) drops per second scale with damage × drop multiplier.
+         */
+        internal fun coopDamageValue(heuristic: LoadoutHeuristic, dropFocus: Boolean): Double =
+            if (dropFocus) heuristic.expectedDamage * dropMultiplier(heuristic.prospecting) else heuristic.expectedDamage
 
         /**
          * Bank items [result] will withdraw for [char]: gear sourced from the bank plus the
@@ -197,16 +230,34 @@ class GearOptimizer(
         val prospecting: Int,
         val wisdom: Int,
         /** Expected seconds per kill (fight cooldown + HP recovery); see [cycleSeconds]. */
-        val cycleSeconds: Double = Double.MAX_VALUE
+        val cycleSeconds: Double = Double.MAX_VALUE,
+        /** What the ranking minimises; see [rankSeconds]. Equals [cycleSeconds] when the fight gives XP. */
+        val rankSeconds: Double = cycleSeconds,
+        /** No combat XP from this fight: rank by drops per second, prospecting breaks ties. */
+        val dropFocus: Boolean = false,
+        /** Average monster HP fraction left in lost fights (0.0 = no losses); lower = closer to winning. */
+        val lossMonsterHpRemaining: Double = 0.0,
     ) : Comparable<GearScore> {
         override fun compareTo(other: GearScore): Int {
             // Primary: win rate descending (1% minimum meaningful difference)
             if (this.winRate > other.winRate + 0.01) return 1
             if (this.winRate < other.winRate - 0.01) return -1
             // Secondary: seconds per kill ascending — fight cooldown (turns, haste) plus the
-            // rest/food needed to recover the HP the fight cost.
-            if (this.cycleSeconds < other.cycleSeconds - CYCLE_SECONDS_TOLERANCE) return 1
-            if (this.cycleSeconds > other.cycleSeconds + CYCLE_SECONDS_TOLERANCE) return -1
+            // rest/food needed to recover the HP the fight cost; per drop when no XP is earned.
+            // Drop focus compares relatively: short fights make the absolute tolerance too coarse.
+            val tolerance = if (dropFocus || other.dropFocus) {
+                DROP_FOCUS_RELATIVE_TOLERANCE * minOf(this.rankSeconds, other.rankSeconds)
+            } else CYCLE_SECONDS_TOLERANCE
+            if (this.rankSeconds < other.rankSeconds - tolerance) return 1
+            if (this.rankSeconds > other.rankSeconds + tolerance) return -1
+            // Loadouts that lose equally often: the one that gets the monster lower is the better
+            // base for potions, not the one with more prospecting/wisdom (e.g. gathering gear).
+            if (this.lossMonsterHpRemaining < other.lossMonsterHpRemaining - LOSS_MONSTER_HP_EPSILON) return 1
+            if (this.lossMonsterHpRemaining > other.lossMonsterHpRemaining + LOSS_MONSTER_HP_EPSILON) return -1
+            if (dropFocus || other.dropFocus) {
+                val byProspecting = this.prospecting.compareTo(other.prospecting)
+                if (byProspecting != 0) return byProspecting
+            }
             // Tertiary: prospecting + wisdom descending
             return (this.prospecting + this.wisdom).compareTo(other.prospecting + other.wisdom)
         }
@@ -221,7 +272,9 @@ class GearOptimizer(
         /** Predicted to win with HP to spare (see [SAFE_HP_LOSS_FRACTION]). */
         val safe: Boolean = true,
         val hpLostFraction: Double = 0.0,
-        val cycleSeconds: Double = 0.0
+        val cycleSeconds: Double = 0.0,
+        val rankSeconds: Double = cycleSeconds,
+        val prospecting: Int = 0,
     )
 
     private data class BeamState(
@@ -380,6 +433,7 @@ class GearOptimizer(
             listOfNotNull(changedStates.maxByOrNull { it.heuristic.combatRatio }))
             .distinctBy { it.signature }
 
+        val simulatedFinalists = mutableListOf<Triple<Map<String, String>, Character, GearScore>>()
         for (finalist in finalists) {
             val target = finalist.loadout.mapValues { it.value.code }
             val simulated = try {
@@ -389,6 +443,7 @@ class GearOptimizer(
                 continue
             }
             val score = simToScore(simulated, finalist.stats, monster)
+            simulatedFinalists += Triple(target, finalist.stats, score)
             if (score > postGearScore) {
                 selectedTarget = target
                 selectedStats = finalist.stats
@@ -396,30 +451,52 @@ class GearOptimizer(
             }
         }
 
-        val accumulatedOverrides = selectedTarget.toMutableMap()
+        var accumulatedOverrides = selectedTarget.toMutableMap()
         var validationSucceeded = true
 
-        // ── Utility slot pass — only when gear alone can't win reliably ──
-        val utilityActions = if (postGearScore.winRate < NO_UTILITY_MIN_WINRATE) {
-            optimizeUtilitySlots(char, selectedStats, monster, accumulatedOverrides, postGearScore, bank)
-        } else {
-            emptyList()
+        suspend fun withUtilities(
+            overrides: Map<String, String>, stats: Character, gearScore: GearScore,
+        ): Pair<List<UtilityEquipAction>, GearScore?> {
+            if (gearScore.winRate >= NO_UTILITY_MIN_WINRATE) return emptyList<UtilityEquipAction>() to gearScore
+            val actions = optimizeUtilitySlots(char, stats, monster, overrides, gearScore, bank)
+            if (actions.isEmpty()) return actions to gearScore
+            return try {
+                val finalSim = helper.simulateFightWithSlotAndUtilityOverrides(
+                    char, monsterCode, overrides,
+                    NO_UTILITIES + actions.associate { it.slot to it.itemCode },
+                    actions.associate { it.slot to it.quantity },
+                    API_SIM_ITERATIONS
+                )
+                actions to simToScore(finalSim, stats, monster)
+            } catch (_: Exception) {
+                actions to null
+            }
         }
 
-        // ── Final API sim validation with the full loadout ──
-        val optimizedScore = if (utilityActions.isEmpty()) {
-            postGearScore
-        } else {
-            try {
-                val utilityOverrides = NO_UTILITIES + utilityActions.associate { it.slot to it.itemCode }
-                val utilityQuantities = utilityActions.associate { it.slot to it.quantity }
-                val finalSim = helper.simulateFightWithSlotAndUtilityOverrides(
-                    char, monsterCode, accumulatedOverrides, utilityOverrides, utilityQuantities, API_SIM_ITERATIONS
-                )
-                simToScore(finalSim, selectedStats, monster)
-            } catch (_: Exception) {
-                validationSucceeded = false
-                postGearScore
+        // ── Utility slot pass — only when gear alone can't win reliably ──
+        val (selectedUtilities, selectedFinal) = withUtilities(accumulatedOverrides, selectedStats, postGearScore)
+        var utilityActions = selectedUtilities
+        var optimizedScore = selectedFinal ?: postGearScore.also { validationSucceeded = false }
+
+        // The best gear-only loser isn't always the best base for potions (e.g. gathering gear
+        // that merely ties at 0%): when potions still don't reach the bar, try them on the
+        // other simulated finalists too.
+        if (validationSucceeded && optimizedScore.winRate < NO_UTILITY_MIN_WINRATE) {
+            val alternatives = simulatedFinalists
+                .filter { it.first != selectedTarget }
+                .sortedByDescending { it.third }
+                .take(UTILITY_ALTERNATIVE_FINALISTS)
+            for ((target, stats, gearScore) in alternatives) {
+                val (actions, final) = withUtilities(target, stats, gearScore)
+                if (final != null && final > optimizedScore) {
+                    selectedTarget = target
+                    selectedStats = stats
+                    postGearScore = gearScore
+                    accumulatedOverrides = target.toMutableMap()
+                    utilityActions = actions
+                    optimizedScore = final
+                }
+                if (optimizedScore.winRate >= NO_UTILITY_MIN_WINRATE) break
             }
         }
 
@@ -447,7 +524,7 @@ class GearOptimizer(
             targetUtilities.mapValues { KnownUtilityLoadout(it.value.first, it.value.second) },
             bank
         )
-        if (utilityActions.isEmpty()) {
+        if (utilityActions.isEmpty() && optimizedScore.winRate >= NO_UTILITY_MIN_WINRATE) {
             println("[${char.name}] GearOptimizer: no utility potions needed for $monsterCode (${(optimizedScore.winRate * 100).toInt()}% without)")
         }
 
@@ -468,7 +545,7 @@ class GearOptimizer(
      */
     private val beamStateComparator =
         compareByDescending<BeamState> { it.heuristic.safe }
-            .thenBy { if (it.heuristic.safe) it.heuristic.cycleSeconds else 0.0 }
+            .thenBy { if (it.heuristic.safe) it.heuristic.rankSeconds else 0.0 }
             .thenByDescending { it.heuristic.combatRatio }
             .thenByDescending { it.heuristic.expectedDamage }
             .thenByDescending { it.heuristic.utilityStats }
@@ -575,6 +652,10 @@ class GearOptimizer(
         partySize: Int = 3,
         /** Support policy: never pick threat gear, and replace equipped threat gear when an owned alternative exists. */
         excludeThreat: Boolean = false,
+        /** No combat XP from this boss: rank own damage × drop multiplier (see [coopDamageValue]). */
+        dropFocus: Boolean = noCombatXp(char.level, monster.level),
+        /** Raids: boss rounds after which the fight counts as won (see [CoopOptimizer.raidRoundCap]). */
+        roundCap: Double = Double.MAX_VALUE,
     ): CoopLoadoutResult {
         val currentItems = mutableMapOf<String, Item>()
         for (slotInfo in GEAR_SLOTS) {
@@ -586,14 +667,14 @@ class GearOptimizer(
         val availableQuantities = accessibleGearQuantities(char).mapValues { (code, qty) ->
             (qty - (claimedGear[code] ?: 0)).coerceAtLeast(0)
         }
-        val candidatesBySlot = buildCoopBeamCandidates(char, monster, currentItems, excludedBankCodes, allowBank, role, excludeThreat)
+        val candidatesBySlot = buildCoopBeamCandidates(char, monster, currentItems, excludedBankCodes, allowBank, role, excludeThreat, dropFocus)
         val initial = makeBeamState(
             char = char, monster = monster, loadout = currentItems,
             usedQuantities = currentItems.values.groupingBy { it.code }.eachCount(),
             stats = char, currentLoadout = currentItems
         )
         var beam = listOf(initial)
-        val comparator = coopBeamComparator(role, monster.hp.toDouble(), partySize)
+        val comparator = coopBeamComparator(role, monster.hp.toDouble(), partySize, dropFocus, roundCap)
 
         for (slotInfo in GEAR_SLOTS) {
             if (slotInfo.slot == "rune") continue  // rune is picked separately, by role, in CoopOptimizer
@@ -631,26 +712,39 @@ class GearOptimizer(
     }
 
     /** [role]-specific ordering over beam states — see [searchCoopLoadout] kdoc. */
-    private fun coopBeamComparator(role: CoopOptimizer.Role, monsterHp: Double, partySize: Int): Comparator<BeamState> = when (role) {
-        CoopOptimizer.Role.SUPPORT -> compareByDescending<BeamState> { it.heuristic.expectedDamage }
+    private fun coopBeamComparator(
+        role: CoopOptimizer.Role, monsterHp: Double, partySize: Int, dropFocus: Boolean,
+        roundCap: Double = Double.MAX_VALUE,
+    ): Comparator<BeamState> = when (role) {
+        CoopOptimizer.Role.SUPPORT -> compareByDescending<BeamState> { coopDamageValue(it.heuristic, dropFocus) }
             .thenByDescending { it.heuristic.effectiveHp }
             .thenBy { it.changedSlots }.thenBy { it.signature }
-        CoopOptimizer.Role.TANK -> compareByDescending<BeamState> { survivesTeamFight(it.heuristic, monsterHp, partySize) }
-            .thenByDescending { it.heuristic.expectedDamage }
-            .thenByDescending { it.heuristic.effectiveHp }
-            .thenBy { it.changedSlots }.thenBy { it.signature }
+        // Raids: a capped fight is won by lasting the turn limit, so the tank maximises survival
+        // up to that limit first (most raid bosses out-damage any tank's raw HP), then damage.
+        CoopOptimizer.Role.TANK -> if (roundCap < Double.MAX_VALUE) {
+            compareByDescending<BeamState> { minOf(it.heuristic.effectiveHp, teamFightRounds(it.heuristic, monsterHp, partySize, roundCap)) }
+                .thenByDescending { coopDamageValue(it.heuristic, dropFocus) }
+                .thenBy { it.changedSlots }.thenBy { it.signature }
+        } else {
+            compareByDescending<BeamState> { survivesTeamFight(it.heuristic, monsterHp, partySize) }
+                .thenByDescending { coopDamageValue(it.heuristic, dropFocus) }
+                .thenByDescending { it.heuristic.effectiveHp }
+                .thenBy { it.changedSlots }.thenBy { it.signature }
+        }
     }
+
+    private fun teamFightRounds(heuristic: LoadoutHeuristic, monsterHp: Double, partySize: Int, roundCap: Double): Double =
+        minOf(monsterHp / (heuristic.expectedDamage.coerceAtLeast(1.0) * partySize.coerceAtLeast(1)), roundCap)
 
     /**
      * True if this loadout's effective HP (survival turns) covers the fight's expected
      * length, assuming each of the [partySize] members contributes comparable damage
-     * (monsterHp / (expectedDamage × partySize)). A heuristic floor, not a guarantee —
-     * the tank is targeted ~90% of the time per [artifacts-docs], not always.
+     * (monsterHp / (expectedDamage × partySize)), capped at [roundCap] (raid turn limit).
+     * A heuristic floor, not a guarantee — the tank is targeted ~90% of the time per
+     * [artifacts-docs], not always.
      */
-    internal fun survivesTeamFight(heuristic: LoadoutHeuristic, monsterHp: Double, partySize: Int): Boolean {
-        val teamKillTurns = monsterHp / (heuristic.expectedDamage.coerceAtLeast(1.0) * partySize.coerceAtLeast(1))
-        return heuristic.effectiveHp >= teamKillTurns
-    }
+    internal fun survivesTeamFight(heuristic: LoadoutHeuristic, monsterHp: Double, partySize: Int, roundCap: Double = Double.MAX_VALUE): Boolean =
+        heuristic.effectiveHp >= teamFightRounds(heuristic, monsterHp, partySize, roundCap)
 
     /** Like [buildBeamCandidates], but respects cross-character bank claims (boss/raid teams). */
     private suspend fun buildCoopBeamCandidates(
@@ -661,14 +755,38 @@ class GearOptimizer(
         allowBank: Boolean,
         role: CoopOptimizer.Role,
         excludeThreat: Boolean = false,
+        dropFocus: Boolean = false,
     ): Map<String, List<Item>> {
         // Tanks shortlist survivability first; supports shortlist damage first.
         val ranking = when (role) {
             CoopOptimizer.Role.TANK -> compareByDescending<LoadoutHeuristic> { it.effectiveHp }
-                .thenByDescending { it.expectedDamage }
-            CoopOptimizer.Role.SUPPORT -> compareByDescending<LoadoutHeuristic> { it.expectedDamage }
+                .thenByDescending { coopDamageValue(it, dropFocus) }
+            CoopOptimizer.Role.SUPPORT -> compareByDescending<LoadoutHeuristic> { coopDamageValue(it, dropFocus) }
                 .thenByDescending { it.effectiveHp }
         }
+        val shortlist = rankedCoopSlotCandidates(char, monster, currentLoadout, ranking, allowBank, excludedBankCodes, excludeThreat)
+        if (!dropFocus) return shortlist
+        // The tank's shortlist is survival-first, which would drop prospecting gear before the
+        // beam could weigh it; union in the drop-value shortlist so both are reachable.
+        val byDrops = rankedCoopSlotCandidates(
+            char, monster, currentLoadout,
+            compareByDescending<LoadoutHeuristic> { coopDamageValue(it, true) }.thenByDescending { it.effectiveHp },
+            allowBank, excludedBankCodes, excludeThreat,
+        )
+        return (shortlist.keys + byDrops.keys).associateWith { slot ->
+            (shortlist[slot].orEmpty() + byDrops[slot].orEmpty()).distinctBy { it.code }
+        }
+    }
+
+    private suspend fun rankedCoopSlotCandidates(
+        char: Character,
+        monster: Monster,
+        currentLoadout: Map<String, Item>,
+        ranking: Comparator<LoadoutHeuristic>,
+        allowBank: Boolean,
+        excludedBankCodes: Set<String>,
+        excludeThreat: Boolean,
+    ): Map<String, List<Item>> {
         val ranked = rankedSlotCandidates(char, monster, currentLoadout, GEAR_SLOTS.filter { it.slot != "rune" }, ranking) {
             (it.source == "inventory" || (it.source == "bank" && allowBank && it.item.code !in excludedBankCodes)) &&
                 (!excludeThreat || !it.item.hasThreat())
@@ -685,7 +803,7 @@ class GearOptimizer(
         currentLoadout: Map<String, Item>
     ): Map<String, List<Item>> {
         val ranking = compareByDescending<LoadoutHeuristic> { it.safe }
-            .thenBy { if (it.safe) it.cycleSeconds else 0.0 }
+            .thenBy { if (it.safe) it.rankSeconds else 0.0 }
             .thenByDescending { it.combatRatio }
             .thenByDescending { it.expectedDamage }
         return rankedSlotCandidates(char, monster, currentLoadout, GEAR_SLOTS, ranking) {
@@ -1154,13 +1272,20 @@ class GearOptimizer(
         val lossFraction = simulatedLoss
             ?: monster?.let { evaluateLoadout(stats, it).hpLostFraction.coerceIn(0.0, 1.0) }
             ?: 0.0
+        val cycle = if (turns == Double.MAX_VALUE) Double.MAX_VALUE else cycleSeconds(turns, stats.haste, lossFraction)
+        val dropFocus = monster != null && noCombatXp(stats.level, monster.level)
+        val lossMonsterHp = sim.results.filter { it.result != "win" }
+            .map { it.monsterHpRemainingFraction() ?: 1.0 }
+            .let { if (it.isEmpty()) 0.0 else it.average() }
         return GearScore(
             winRate = sim.winrate,
             avgWinTurns = turns,
             prospecting = stats.prospecting,
             wisdom = stats.wisdom,
-            cycleSeconds = if (turns == Double.MAX_VALUE) Double.MAX_VALUE
-                           else cycleSeconds(turns, stats.haste, lossFraction)
+            cycleSeconds = cycle,
+            rankSeconds = rankSeconds(cycle, stats.prospecting, dropFocus),
+            dropFocus = dropFocus,
+            lossMonsterHpRemaining = lossMonsterHp,
         )
     }
 

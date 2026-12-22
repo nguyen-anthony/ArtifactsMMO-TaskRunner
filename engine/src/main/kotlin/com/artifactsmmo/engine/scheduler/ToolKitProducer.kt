@@ -63,8 +63,10 @@ class ToolKitProducer(
         val plan = ToolAllocator.allocate(items, config, chars, bankNow, nowMillis = now)
         onPlan(plan)
 
-        // Fighters don't need tools, and a sync would pull them off the fight (a boss trip
-        // costs keys/potions) and fill the inventory they keep for loot.
+        // Boss/raid/event fighters and Task Master monster loops are left alone: a sync would pull
+        // them off the fight (a boss trip costs keys/potions) and fill the inventory kept for loot.
+        // Regular fights bank often and keep tools, so they can be synced (otherwise a character
+        // that always farms never gets its kit).
         val fighting = queue.list(TaskFilter(statuses = setOf(TaskStatus.CLAIMED, TaskStatus.RUNNING), limit = 500))
             .filter(::isCombatTask)
             .mapNotNull { it.claimedBy ?: it.assignedCharacter }
@@ -113,11 +115,11 @@ class ToolKitProducer(
     companion object {
         const val SYNC_TTL_MILLIS = 30 * 60_000L
         const val RECYCLE_TTL_MILLIS = 6 * 60 * 60_000L
-        private val COMBAT_TYPES = setOf("fight", "boss_fight", "event_fight")
+        private val COMBAT_TYPES = setOf("boss_fight", "event_fight")
         fun syncKey(character: String) = "toolkit:$character"
         fun recycleKey(code: String) = "toolkit-recycle:$code"
 
-        /** Fights, boss/raid/event fights and Task Master monster loops. */
+        /** Boss/raid/event fights and Task Master monster loops (not regular fights). */
         fun isCombatTask(task: QueuedTask): Boolean =
             task.type in COMBAT_TYPES ||
                 (task.type == "task_master" && (task.spec["taskType"] as? JsonPrimitive)?.contentOrNull == "monsters")

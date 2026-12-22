@@ -6,8 +6,9 @@
 -->
 <script lang="ts">
   import { api } from '../lib/api'
+  import { catalog } from '../lib/catalog'
   import { ago } from '../lib/format'
-  import { TOOL_SKILLS, type FoodConfig, type GearFocusConfig, type TaskMasterConfig, type ToolKitConfig, type ToolKitPlan } from '../lib/types'
+  import { TOOL_SKILLS, type FoodConfig, type GearFocusConfig, type ItemTaskDef, type TaskMasterConfig, type ToolKitConfig, type ToolKitPlan } from '../lib/types'
 
   let config = $state<ToolKitConfig | null>(null)
   let plan = $state<ToolKitPlan | null>(null)
@@ -37,6 +38,23 @@
     .then((t) => { taskMaster = t; skipText = t.skipItems.join('\n') })
     .catch((e) => (error = e.message))
 
+  // Available item tasks: checkboxes edit the same skip list as the textarea.
+  let itemTasks = $state<ItemTaskDef[]>([])
+  let itemTaskFilter = $state('')
+  let itemNames = $state<Record<string, string>>({})
+  api.taskMasterItemTasks().then((t) => (itemTasks = t)).catch(() => {})
+  catalog().then((c) => (itemNames = Object.fromEntries(c.items.map((i) => [i.code, i.name])))).catch(() => {})
+  const skipSet = $derived(new Set(skipText.split(/[\s,]+/).filter(Boolean)))
+  const shownItemTasks = $derived(itemTasks.filter((t) => {
+    const q = itemTaskFilter.toLowerCase()
+    return !q || t.code.includes(q) || (itemNames[t.code] ?? '').toLowerCase().includes(q) || (t.skill ?? '').includes(q)
+  }))
+  function toggleSkip(code: string, on: boolean) {
+    const list = skipText.split(/[\s,]+/).filter(Boolean).filter((c) => c !== code)
+    if (on) list.push(code)
+    skipText = list.join('\n')
+  }
+
   async function saveTaskMaster() {
     if (!taskMaster) return
     busy = true; error = ''; taskMasterMessage = ''
@@ -54,7 +72,7 @@
       food = await api.saveFoodConfig({
         ...food,
         lootReserveFights: Number(food.lootReserveFights), minFood: Number(food.minFood),
-        maxFood: Number(food.maxFood), fightsPerTrip: Number(food.fightsPerTrip), healSafety: Number(food.healSafety),
+        maxFood: Number(food.maxFood), healSafety: Number(food.healSafety),
       })
       foodMessage = 'Saved.'
     } catch (e: any) { error = e.message } finally { busy = false }
@@ -256,6 +274,27 @@
     <label>Skip items (item or resource codes, one per line)
       <textarea rows="6" bind:value={skipText}></textarea>
     </label>
+    {#if itemTasks.length}
+      <details>
+        <summary>Available item tasks ({itemTasks.length}, {itemTasks.filter((t) => skipSet.has(t.code)).length} skipped)</summary>
+        <label>Filter <input bind:value={itemTaskFilter} placeholder="item, name or skill" /></label>
+        <div style="max-height:320px; overflow:auto">
+          <table>
+            <thead><tr><th>Skip</th><th>Item</th><th>Level</th><th>Skill</th><th>Quantity</th></tr></thead>
+            <tbody>
+              {#each shownItemTasks as t (t.code)}
+                <tr>
+                  <td><input type="checkbox" checked={skipSet.has(t.code)} onchange={(e) => toggleSkip(t.code, e.currentTarget.checked)} /></td>
+                  <td>{itemNames[t.code] ?? t.code} <span class="muted">{t.code}</span></td>
+                  <td>{t.level}</td><td>{t.skill ?? ''}</td><td>{t.minQuantity}–{t.maxQuantity}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+        <p class="muted">Ticking a box adds the item to the list above; remember to Save.</p>
+      </details>
+    {/if}
     <label title="e.g. skipping enchanted_mushroom also skips tasks for items crafted from it">
       <input type="checkbox" bind:checked={taskMaster.skipIngredients} /> Also skip tasks for items made from these
     </label>
@@ -283,7 +322,6 @@
       <label title="Inventory kept free for this many fights' worth of drops">Loot room (fights) <input type="number" min="0" max="20" bind:value={food.lootReserveFights} /></label>
       <label>Min food <input type="number" min="0" bind:value={food.minFood} /></label>
       <label title="0 = no cap besides inventory room">Max food <input type="number" min="0" bind:value={food.maxFood} /></label>
-      <label title="When fights eat food faster than they drop loot (bosses), carry food for this many fights instead of filling the inventory. 0 = fill the room.">Fights per trip <input type="number" min="0" max="500" bind:value={food.fightsPerTrip} /></label>
       <label title="Heal once HP is at or below this × the worst recent damage taken in one fight">Heal safety × <input type="number" min="1" max="5" step="0.1" bind:value={food.healSafety} /></label>
     </div>
     <div class="row">
