@@ -2,6 +2,28 @@
 
 ## Implemented milestones: previews, bounded execution, training, prerequisite ladders, helpers and finite multi-goal scheduling
 
+### Using the Progression tab
+
+1. **Settings** (button at the top right): choose your roles, characters to leave out,
+   and turn on planning. This is set once.
+2. The **summary** shows season points, whether automation is running or paused, any
+   running plan (one line per character), and Pause/Resume/Stop.
+3. **Goals** are grouped: *Ready*, *Needs training* (with a one-line summary such as
+   "Alex mining +5 · Sam jewelrycrafting +8"), *Waiting or blocked*, *Not automatable
+   yet* and *Done*. Material bills and dependencies sit behind each goal's **Details**.
+4. **Plan it** opens a short review: who does each part (suggested characters first,
+   with qualified alternatives), how many achievement units, and an effort limit
+   (Small 50, Medium 100 or Large 200 actions). Exact steps, tries, the final
+   skill-up recipe and manual helpers are under **Advanced**. Tick *Run this plan on …*
+   and **Approve (starts paused)**, then press **Resume** in the summary.
+5. **Add to campaign instead** collects 2–5 goals; set one total action limit and approve
+   the campaign. Goals run one at a time.
+6. **Account snapshot** (collapsed) holds levels, queued tasks, events and offerings.
+
+The sections below describe the underlying rules; their older UI wording (for example
+"Approve paused slice") maps onto the review screen above. All safety checks are
+unchanged and enforced by the server.
+
 Branch: `feature/achievement-progression`, based on `redesign-queue-infrastructure`.
 
 The first milestone is **not autonomous execution**. It reads the account's actual
@@ -401,6 +423,26 @@ without a purchase fallback. This is durable **campaign** commitment intent inte
 with the shared ledger, not a transactional persistent ownership ledger for every
 legacy task, external client or in-flight account action. Those broader guarantees
 remain future work.
+
+### Solo combat plans
+
+Kill-count (`combat_kill`) and monster-drop (`combat_drop`) goals now appear under
+*Ready*. A fight plan uses one character against one ordinary or elite monster. For a
+drop goal, the plan picks the lowest-level monster that drops the item; bosses, raids and
+event monsters are rejected.
+
+- When the plan starts, it chooses the best gear the character already owns (equipped,
+  inventory or bank) and freezes that choice. Utility, rune and artifact slots are never
+  touched. If the best owned gear predicts below the win-rate setting (Settings, default
+  95%), the plan stops before any fight.
+- Before every fight it equips the frozen gear, rests to full HP and re-checks the
+  predicted win rate. The check is local and falls back to the game's simulator when
+  monster effects apply.
+- It stops on: one lost fight; won fights without official progress beyond
+  3 × drop rate + 3; missing approved gear; a full inventory with no drops to bank; or a
+  monster change.
+- Not included: food, potions, buying gear, helpers or training steps for fight plans,
+  and group bosses or raids.
 
 ### Safety boundary
 

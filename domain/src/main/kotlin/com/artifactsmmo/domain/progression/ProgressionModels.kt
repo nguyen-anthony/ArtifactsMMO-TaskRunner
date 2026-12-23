@@ -11,9 +11,12 @@ data class ProgressionConfig(
     val leadAlchemist: String? = null,
     val excludedCharacters: Set<String> = emptySet(),
     val levelSpread: Int = 5,
+    /** Minimum predicted win rate (at full HP) before any automated solo fight. */
+    val minWinRate: Double = 0.95,
 ) {
     fun validate() {
         require(levelSpread in 0..20) { "levelSpread must be between 0 and 20" }
+        require(minWinRate in 0.8..1.0) { "minWinRate must be between 0.8 and 1.0" }
         require(listOfNotNull(equipmentCrafter, leadCook, leadAlchemist).all { it.isNotBlank() }) {
             "role assignments must be a character name or null"
         }

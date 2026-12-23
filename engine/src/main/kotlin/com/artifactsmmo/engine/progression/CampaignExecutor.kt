@@ -21,6 +21,7 @@ data class CampaignAction(
     val trainingCraft: Boolean = false,
     /** Set when this primitive trains an approved prerequisite stage; debits that stage's cap. */
     val stageId: String? = null,
+    val slot: String = "",
 )
 
 data class SkillReading(val level: Int, val xp: Int)
@@ -32,6 +33,8 @@ data class CampaignInspection(
     val skillReadings: Map<String, SkillReading> = emptyMap(),
     /** Specialist ladder is done but supplier hand-offs are still pending; take no action. */
     val waitingForHelpers: Boolean = false,
+    /** First combat inspection proposes the loadout to freeze; no action this step. */
+    val combatLoadout: CombatLoadout? = null,
 )
 
 interface CampaignOps {
@@ -59,6 +62,10 @@ class CampaignExecutor(private val controller: CampaignController, private val o
                 controller.finish(id, true, message)
                 return StepOutcome.Complete(message)
             }
+            if (observed.combatLoadout != null && observed.blocker == null && observed.action == null) {
+                ctx.status("Campaign: chose gear for ${run.combat?.monster} (${(observed.combatLoadout.winRate * 100).toInt()}% predicted)")
+                return StepOutcome.Continue(1_000)
+            }
             if (observed.waitingForHelpers && observed.blocker == null) {
                 ctx.status("Campaign: ladder done; waiting for supplier hand-offs")
                 return StepOutcome.Continue(5_000)
@@ -67,6 +74,8 @@ class CampaignExecutor(private val controller: CampaignController, private val o
                 run.actionAttempts >= run.maxActions -> "Action budget exhausted; official goal not yet satisfied. Review before another slice."
                 run.noProgressObservations >= 3 -> "Three consecutive action attempts made no observable progress; stopped for review."
                 run.training?.noXpObservations?.let { it >= 3 } == true -> "Three training crafts made no official skill progress; stopped for review."
+                run.combat?.let { it.fightsSinceProgress >= it.maxFightsWithoutProgress } == true ->
+                    "Won fights without official progress beyond the approved drop-luck bound; stopped for review."
                 run.stages.any { it.noXpObservations >= 3 } -> "Three prerequisite-stage attempts made no official skill XP; stopped for review."
                 observed.action == null -> "No safe gathering/crafting step; stopped for review."
                 else -> null
@@ -84,11 +93,12 @@ class CampaignExecutor(private val controller: CampaignController, private val o
             }
             val reserve = if (action.kind == "withdraw") action.items else emptyMap()
             // Write-ahead debit: an ambiguous response or process crash cannot restore this budget.
-            if (!controller.debit(id, ctx.task, reserve, rootCraft, action.trainingCraft, action.stageId)) return StepOutcome.Continue(5_000)
+            if (!controller.debit(id, ctx.task, reserve, rootCraft, action.trainingCraft, action.stageId, fight = action.kind == "fight")) return StepOutcome.Continue(5_000)
             ctx.status("Campaign: ${action.kind} ${action.code}; attempt ${run.actionAttempts + 1}/${run.maxActions}")
             ops.perform(run, action)
             if (action.kind == "gather") ctx.state.gathers++
             if (action.kind == "craft") ctx.state.crafted++
+            if (action.kind == "fight") ctx.state.fightsWon++
             return StepOutcome.Continue(1_000)
         } catch (e: CancellationException) {
             throw e

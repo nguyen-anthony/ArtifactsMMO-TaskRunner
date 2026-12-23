@@ -43,7 +43,7 @@ object TaskRules {
         if (settings.allowedTypes != null && task.type !in settings.allowedTypes) {
             // Campaign orchestration is not a new game action. Its executor separately
             // checks the allowed craft/gather type before each underlying action.
-            if (task.type != "campaign_run" || settings.allowedTypes.none { it == "craft" || it == "gather" }) return false
+            if (task.type != "campaign_run" || settings.allowedTypes.none { it == "craft" || it == "gather" || it == "fight" }) return false
         }
         return meets(task.requirements, char)
     }

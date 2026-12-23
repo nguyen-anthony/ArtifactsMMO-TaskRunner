@@ -17,7 +17,10 @@ class SafeCampaignOps(
     private val configs: TypedConfigs,
     private val capture: suspend () -> ProgressionSnapshot,
     private val clock: () -> Long = System::currentTimeMillis,
+    advisor: CombatAdvisor? = null,
 ) : CampaignOps {
+    private val advisor: CombatAdvisor = advisor ?: DefaultCombatAdvisor(helper)
+
     override suspend fun inspectHelper(run: CampaignRun, helper: com.artifactsmmo.domain.progression.CampaignHelper, taskId: Long) =
         SafeCampaignHelperOps(client, this, this.helper, configs, capture, clock).inspect(run, helper, taskId)
 
@@ -41,6 +44,7 @@ class SafeCampaignOps(
             it.type == run.objectiveType && it.target == run.target && it.total == run.objectiveTotal
         }
         val progress = if (achievement.isCompleted) objective.total else requireNotNull(objective.progress) { "Unknown official progress" }
+        if (run.combat != null) return inspectCombat(run, s, settings, progress, usableBank, taskId)
         val char = helper.refreshCharacter(run.character)
         val training = run.training
         val officialXp = s.characters.single { c -> c.name == run.character }.xp
@@ -191,7 +195,72 @@ class SafeCampaignOps(
         }
     }
 
-    /** Re-check destination/action identity. No teleport, transition, purchase, equip or cleanup fallback. */
+    /**
+     * Solo combat: freeze an owned-gear loadout once, equip it, rest to full HP, re-check the
+     * predicted win rate, then fight. Never consumes food/potions, buys, crafts gear or changes monster.
+     */
+    private suspend fun inspectCombat(run: CampaignRun, s: ProgressionSnapshot, settings: com.artifactsmmo.domain.progression.ProgressionCharacter,
+                                      progress: Int, usableBank: Map<String, Int>, taskId: Long): CampaignInspection {
+        val combat = requireNotNull(run.combat)
+        val char = helper.refreshCharacter(run.character)
+        val inventory = char.inventory.filter { it.quantity > 0 && it.code.isNotEmpty() }.groupBy { it.code }.mapValues { (_, r) -> r.sumOf { it.quantity } }
+        val slots = CampaignCombatPlanning.SLOTS.associateWith { CampaignCombatPlanning.equipped(char, it) }
+        val signature = buildString {
+            append(progress); append("@${char.x},${char.y},${char.layer}|hp:${char.hp}/${char.maxHp}|xp:${char.level}:${char.xp}|gold:${char.gold}")
+            slots.forEach { (slot, code) -> append("|$slot=$code") }
+            run.allowedItems.sorted().forEach { append("|$it:${s.bankItems[it] ?: 0}:${inventory[it] ?: 0}") }
+        }
+        fun result(action: CampaignAction? = null, blocker: String? = null, phase: CampaignPhase = CampaignPhase.FIGHTING, loadout: CombatLoadout? = null) =
+            CampaignInspection(progress, signature, action, blocker, phase = if (progress >= run.targetProgress) CampaignPhase.VERIFYING else phase,
+                bankStock = s.bankItems, combatLoadout = loadout)
+        if (progress >= run.targetProgress) return result()
+        val pct = { r: Double -> "${(r * 100).toInt()}%" }
+        require(settings.allowedTypes?.contains("fight") != false) { "Character disallows fighting" }
+        require(s.queueCoverageComplete) { "Queue coverage incomplete" }
+        val work = ProgressionWorkContext(s.copy(queuedTasks = s.queuedTasks.filter { it.id != taskId }))
+        require(work.understood && work.summaries.none { it.type == "campaign_run" } &&
+            (run.allowedItems + run.target).none { work.producing(it).isNotEmpty() || work.consuming(it).isNotEmpty() }) {
+            "Related queued work exists; review instead of duplicating it"
+        }
+        val monster = requireNotNull(s.monsters.singleOrNull { it.code == combat.monster }) { "Monster changed; review approval" }
+        require(monster.type in CampaignCombatPlanning.SOLO_TYPES && s.events.none { it.content.code == monster.code }) { "Monster changed; review approval" }
+        if (combat.fightsSinceProgress >= combat.maxFightsWithoutProgress)
+            return result(blocker = "${combat.fightsSinceProgress} won fights without official progress; drop luck exceeded the approved bound")
+        val loadout = combat.loadout ?: run {
+            val plan = advisor.loadout(char, monster, usableBank) ?: return result(blocker = "No owned loadout found for ${monster.code}")
+            if (plan.winRate < combat.minWinRate)
+                return result(blocker = "Best owned gear wins ${pct(plan.winRate)} against ${monster.code}; plans need ${pct(combat.minWinRate)}. Level combat or make better gear first.")
+            return result(phase = CampaignPhase.EQUIPPING, loadout = plan)
+        }
+        val full = char.inventory.sumOf { it.quantity } > char.inventoryMaxItems - 5
+        for ((slot, want) in loadout) {
+            val have = slots.getValue(slot)
+            if (want == have) continue
+            if (want.isEmpty()) return result(CampaignAction("unequip", slot = slot), phase = CampaignPhase.EQUIPPING)
+            if ((inventory[want] ?: 0) > 0) {
+                if (full && have.isNotEmpty()) return result(blocker = "Inventory too full to swap gear; clear it manually")
+                return result(CampaignAction("equip", want, slot = slot), phase = CampaignPhase.EQUIPPING)
+            }
+            if ((usableBank[want] ?: 0) < 1) return result(blocker = "Approved gear $want for $slot is no longer available; review instead of substituting")
+            if (full) return result(blocker = "Inventory too full to withdraw gear; clear it manually")
+            val bank = walkingTarget(char, "bank") ?: return result(blocker = "No walking-only bank route")
+            return result(atOrMove(char, bank, CampaignAction("withdraw", items = mapOf(want to 1), bankStock = s.bankItems)), phase = CampaignPhase.EQUIPPING)
+        }
+        if (full) {
+            val stash = inventory.filterKeys { it in run.allowedItems }
+            if (stash.isEmpty()) return result(blocker = "Inventory full; no automatic cleanup")
+            if (stash.keys.count { it !in s.bankItems } + s.bankItems.size > s.bank.slots) return result(blocker = "No bank headroom for drops")
+            val bank = walkingTarget(char, "bank") ?: return result(blocker = "No walking-only bank route")
+            return result(atOrMove(char, bank, CampaignAction("deposit", items = stash)))
+        }
+        if (char.hp < char.maxHp) return result(CampaignAction("rest"), phase = CampaignPhase.RESTING)
+        val rate = advisor.winRate(char, monster)
+        if (rate < combat.minWinRate) return result(blocker = "Predicted win rate is ${pct(rate)} against ${monster.code}; plans need ${pct(combat.minWinRate)}")
+        val tile = walkingTarget(char, "monster", monster.code) ?: return result(blocker = "No walking-only route to ${monster.code}")
+        return result(atOrMove(char, tile, CampaignAction("fight", monster.code)))
+    }
+
+    /** Re-check destination/action identity. No teleport, transition, purchase, consumable or cleanup fallback. */
     override suspend fun perform(run: CampaignRun, action: CampaignAction) {
         val char = helper.refreshCharacter(run.character)
         when (action.kind) {
@@ -213,8 +282,26 @@ class SafeCampaignOps(
                 require(item.conditions.isEmpty() && atContent(char, "workshop", requireNotNull(item.craft?.skill)))
                 helper.craft(run.character, action.code, 1)
             }
+            "equip", "unequip" -> {
+                val loadout = requireNotNull(run.combat?.loadout) { "No approved loadout" }
+                require(loadout[action.slot] == (if (action.kind == "equip") action.code else "")) { "Gear change outside the frozen loadout" }
+                if (action.kind == "equip") helper.equip(run.character, action.code, action.slot) else helper.unequip(run.character, action.slot)
+            }
+            "rest" -> {
+                require(run.combat != null)
+                helper.rest(run.character)
+            }
+            "fight" -> {
+                val combat = requireNotNull(run.combat)
+                require(action.code == combat.monster && atContent(char, "monster", combat.monster) && char.hp >= char.maxHp) { "Fight preconditions changed" }
+                val outcome = helper.fight(run.character).fight
+                check(outcome.result == "win") { "Lost a fight against ${combat.monster}; stopped for review" }
+            }
             "withdraw", "deposit" -> {
-                require(atContent(char, "bank", null) && action.items.isNotEmpty() && action.items.all { it.key in run.allowedItems && it.value > 0 })
+                val gear = run.combat?.loadout?.values.orEmpty().filter { it.isNotEmpty() }.toSet()
+                require(atContent(char, "bank", null) && action.items.isNotEmpty() && action.items.all {
+                    it.value > 0 && (it.key in run.allowedItems || (action.kind == "withdraw" && it.key in gear && it.value == 1))
+                })
                 val rows = action.items.map { SimpleItem(it.key, it.value) }
                 if (action.kind == "withdraw") {
                     val id = requireNotNull(run.taskId)

@@ -266,10 +266,13 @@ class CampaignController(
         val plan = ProgressionPlanner().plan(snapshot, config)
         require(plan.queueCoverageComplete) { "Complete queue coverage is required" }
         val goal = requireNotNull(plan.goals.singleOrNull { it.id == request.goalId }) { "Goal changed; refresh the preview" }
-        require(goal.type in setOf("gathering", "crafting") && goal.remaining?.let { it > 0 } == true) { "Only known, incomplete gathering/crafting objectives are supported" }
+        require(goal.type in setOf("gathering", "crafting") + COMBAT_TYPES && goal.remaining?.let { it > 0 } == true) {
+            "Only known, incomplete gathering, crafting or solo combat objectives are supported"
+        }
         require(goal.existingTaskIds.isEmpty()) { "Related work already exists; wait for it" }
         val character = requireNotNull(plan.characters.singleOrNull { it.name == request.character }) { "Unknown character" }
         require(character.enabled && character.name !in config.excludedCharacters) { "Character is disabled or excluded" }
+        if (goal.type in COMBAT_TYPES) return prepareCombat(request, snapshot, config, goal, character)
         val target = requireNotNull(goal.target)
         val allowedItems = linkedSetOf<String>()
         val allowedResources = linkedSetOf<String>()
@@ -402,6 +405,29 @@ class CampaignController(
         }
         run = run.copy(materialCommitments = bill.commitments, materialShortages = bill.shortages, helpers = plannedHelpers)
         return run
+    }
+
+    /** Solo fights against one ordinary monster; no helpers, training, purchases or consumables. */
+    private fun prepareCombat(request: CampaignStartRequest, snapshot: ProgressionSnapshot, config: ProgressionConfig,
+                              goal: ProgressionGoal, character: ProgressionCharacter): CampaignRun {
+        require(request.helpers.isEmpty() && request.stages.isEmpty() && request.trainingRecipeCode.isNullOrBlank() && request.maxTrainingCrafts == 0) {
+            "Combat plans have no helpers or training steps yet"
+        }
+        require(character.allowedTypes?.contains("fight") != false) { "Character disallows fighting" }
+        val target = requireNotNull(goal.target)
+        val monster = CampaignCombatPlanning.monsterFor(snapshot, goal.type, target)
+        require(snapshot.events.none { it.content.code == monster.code }) { "Event-only monsters are not approved" }
+        val work = ProgressionWorkContext(snapshot)
+        require(work.understood && (monster.drops.map { it.code } + target).none { work.producing(it).isNotEmpty() || work.consuming(it).isNotEmpty() }) {
+            "Related queued work exists; wait for it before approving"
+        }
+        val progress = requireNotNull(goal.progress)
+        val rate = if (goal.type == "combat_drop") monster.drops.single { it.code == target }.rate.coerceAtLeast(1) else 1
+        return CampaignRun(UUID.randomUUID().toString(), goal.id, snapshot.status.season.number, snapshot.status.version,
+            goal.achievementCode, goal.type, target, goal.total, progress, minOf(goal.total, progress + request.progressUnits),
+            character.name, request.maxActions, monster.drops.map { it.code }.toSet(), emptySet(), clock(), clock() + 6 * 60 * 60_000L,
+            phase = CampaignPhase.EQUIPPING,
+            combat = CampaignCombat(monster.code, config.minWinRate, maxFightsWithoutProgress = minOf(500, 3 * rate + 3)))
     }
 
     private suspend fun enqueueRun(run: CampaignRun) {
@@ -598,8 +624,15 @@ class CampaignController(
                 else -> st.noXpObservations
             })
         }
+        val combat = old.combat?.let { c ->
+            val progressed = progress > (old.lastProgress ?: old.baselineProgress)
+            c.copy(pendingFight = false,
+                fightsSinceProgress = if (progressed) 0 else if (c.pendingFight) c.fightsSinceProgress + 1 else c.fightsSinceProgress,
+                loadout = c.loadout ?: observation?.combatLoadout?.gear,
+                predictedWinRate = c.predictedWinRate ?: observation?.combatLoadout?.winRate)
+        }
         val run = old.copy(lastProgress = progress, lastObservation = signature, pendingAction = false, reservedItems = emptyMap(),
-            training = training, phase = observation?.phase ?: old.phase, stages = stages,
+            training = training, phase = observation?.phase ?: old.phase, stages = stages, combat = combat,
             materialCommitments = observation?.bill?.commitments ?: old.materialCommitments,
             materialShortages = observation?.bill?.shortages ?: old.materialShortages,
             noProgressObservations = if (unchanged) old.noProgressObservations + 1 else 0)
@@ -609,7 +642,7 @@ class CampaignController(
     }
 
     suspend fun debit(id: String, task: QueuedTask, reserved: Map<String, Int>, rootCraft: Boolean = false, trainingCraft: Boolean = false,
-                      stageId: String? = null): Boolean = mutex.withLock {
+                      stageId: String? = null, fight: Boolean = false): Boolean = mutex.withLock {
         val state = configs.campaignExecution()
         val run = requireNotNull(state.runs.find { it.id == id })
         if (run.status != CampaignStatus.RUNNING || !campaignEnabled(state, run) || !owned(task, run) || !configs.progression().enabled ||
@@ -621,6 +654,7 @@ class CampaignController(
         save(state, run.copy(actionAttempts = run.actionAttempts + 1, pendingAction = true, reservedItems = reserved,
             training = run.training?.let { if (trainingCraft) it.copy(craftAttempts = it.craftAttempts + 1, pendingCraft = true) else it },
             stages = run.stages.map { if (it.id == stageId) it.copy(attempts = it.attempts + 1, pending = true) else it },
+            combat = run.combat?.let { if (fight) it.copy(fights = it.fights + 1, pendingFight = true) else it },
             rootCraftAttempts = run.rootCraftAttempts + if (rootCraft) 1 else 0,
             message = "Action attempt ${run.actionAttempts + 1}/${run.maxActions} authorized; results must be reconciled."))
         true
@@ -717,6 +751,7 @@ class CampaignController(
     }
 
     companion object {
+        internal val COMBAT_TYPES = setOf("combat_kill", "combat_drop")
         internal fun rootCraftLimit(run: CampaignRun): Int =
             ((run.targetProgress - run.baselineProgress + run.rootYield - 1) / run.rootYield.coerceAtLeast(1)).coerceAtLeast(1)
     }
