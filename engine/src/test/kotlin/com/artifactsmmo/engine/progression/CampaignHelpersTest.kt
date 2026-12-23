@@ -24,6 +24,10 @@ class CampaignHelpersTest {
     private class Fixture(scope: TestScope) : AutoCloseable {
         var now = 1_000L
         var progress = 0
+        var objectives = listOf("necklace")
+        val otherProgress = mutableMapOf<String, Int>()
+        val dispatchedByRun = mutableMapOf<String, Int>()
+        val dispatchedByHelper = mutableMapOf<String, Int>()
         var bank = emptyMap<String, Int>()
         var loseDepositFor: String? = null
         var gatherYield = 2
@@ -39,6 +43,8 @@ class CampaignHelpersTest {
             ProgressionFixtures.item("bar", "mining", 1),
             ProgressionFixtures.item("potion", "alchemy", 30, "ore", 1),
             ProgressionFixtures.item("training", "jewelrycrafting", 30, "bar", 1),
+            ProgressionFixtures.item("ring", "jewelrycrafting", 30, "bar", 1),
+            ProgressionFixtures.item("charm", "jewelrycrafting", 30, "bar", 1),
             ProgressionFixtures.item("necklace", "jewelrycrafting", 33, "bar", 2).let { it.copy(craft = it.craft!!.copy(items = listOf(SimpleItem("bar", 2), SimpleItem("potion", 2)))) })
         val configs = TypedConfigs(object : ConfigStore {
             val entries = mutableMapOf<String, MutableMap<String, JsonElement>>()
@@ -67,9 +73,14 @@ class CampaignHelpersTest {
                     val who = path.split('/')[2]
                     var char = characters.getValue(who)
                     val kind = path.substringAfter("/action/")
-                    val run = configs.campaignExecution().runs.last()
-                    assertTrue(run.actionAttempts > posts.size, "shared budget is durable before dispatch")
-                    if (who != "crafter") assertTrue(run.helpers.single { it.character == who }.actionAttempts > posts.count { it.first == who })
+                    val execution = configs.campaignExecution()
+                    val run = execution.runs.single { it.status == CampaignStatus.RUNNING }
+                    assertTrue(run.actionAttempts > (dispatchedByRun[run.id] ?: 0), "slice budget is durable before dispatch")
+                    dispatchedByRun[run.id] = (dispatchedByRun[run.id] ?: 0) + 1
+                    val helperKey = "${run.id}:$who"
+                    if (who != "crafter") assertTrue(run.helpers.single { it.character == who }.actionAttempts > (dispatchedByHelper[helperKey] ?: 0))
+                    dispatchedByHelper[helperKey] = (dispatchedByHelper[helperKey] ?: 0) + 1
+                    execution.campaigns.lastOrNull()?.let { assertTrue(it.actionAttempts > posts.size, "campaign debit precedes every POST") }
                     posts += who to kind
                     val body = json.parseToJsonElement(request.body.toByteArray().decodeToString().ifBlank { "{}" })
                     val cooldown = """{"total_seconds":0,"remaining_seconds":0,"started_at":"1970-01-01T00:00:00Z","expiration":"1970-01-01T00:00:00Z","reason":"test"}"""
@@ -99,6 +110,7 @@ class CampaignHelpersTest {
                             bag[code] = (bag[code] ?: 0) + (craft.quantity ?: 1)
                             if (code == "training") char = char.copy(jewelrycraftingLevel = 33, jewelrycraftingXp = 10)
                             if (code == "necklace") { assertEquals(33, char.jewelrycraftingLevel); progress++ }
+                            if (code in setOf("ring", "charm")) otherProgress[code] = (otherProgress[code] ?: 0) + 1
                             save()
                             response("""{"cooldown":$cooldown,"details":{"xp":10,"items":[]},"character":${charJson()}}""")
                         }
@@ -131,7 +143,8 @@ class CampaignHelpersTest {
         }
         fun newController(tasks: TaskQueue = queue) = CampaignController(configs, tasks, { snapshot() }, { now }, claims::changed, claims::helperChanged)
         suspend fun snapshot() = ProgressionFixtures.snapshot().copy(
-            achievements = listOf(ProgressionFixtures.achievement("craft", "crafting", "necklace", 100, progress)),
+            achievements = objectives.map { target -> ProgressionFixtures.achievement("craft_$target", "crafting", target, 100,
+                if (target == "necklace") progress else otherProgress[target] ?: 0) },
             characters = characters.values.map { c -> ProgressionFixtures.character(c.name).copy(
                 levels = mapOf("mining" to c.miningLevel, "alchemy" to c.alchemyLevel, "jewelrycrafting" to c.jewelrycraftingLevel),
                 xp = mapOf("jewelrycrafting" to c.jewelrycraftingXp), inventory = c.inventory.associate { it.code to it.quantity }) },
@@ -158,6 +171,52 @@ class CampaignHelpersTest {
         companion object { fun tile(x: Int, type: String, code: String) = MapInfo(x, code, "", x, 0, "overworld", MapAccess("standard"), MapInteraction(MapContent(type, code))) }
     }
 
+    @Test fun `finite three-goal scheduler sequences real mocked helper training and crafting actions with one shared budget`() = runTest {
+        Fixture(this).use { h ->
+            h.objectives = listOf("necklace", "ring", "charm")
+            h.configs.putProgression(ProgressionFixtures.config)
+            val slices = ProgressionPlanner().plan(h.snapshot(), ProgressionFixtures.config).goals.map { goal ->
+                if (goal.target == "necklace") CampaignStartRequest(goal.id, "crafter", h.now, 1, 150, true, "training", 2, h.requests())
+                else CampaignStartRequest(goal.id, "crafter", h.now, 1, 60, true,
+                    helpers = listOf(CampaignHelperRequest("miner", "bar", 1, 50)))
+            }
+            val campaign = h.controller.approveMulti(MultiGoalStartRequest(slices, 200, true)).campaigns.single()
+            assertTrue(h.posts.isEmpty())
+            assertTrue(h.queue.list().isEmpty())
+            h.controller.controlMulti(campaign.id, "resume")
+            val selected = mutableListOf<String>()
+            repeat(3) {
+                h.controller.tick()
+                val state = h.configs.campaignExecution()
+                val run = state.runs.single { it.id == state.campaigns.single().activeRunId }
+                selected += run.target
+                assertEquals(1, state.runs.count { it.status == CampaignStatus.RUNNING })
+                run.helpers.map { job -> async {
+                    assertIs<StepOutcome.Complete>(h.finish(run, job.id))
+                    h.queue.complete(job.taskId!!, "helper handoff")
+                } }.awaitAll()
+                assertIs<StepOutcome.Complete>(h.finish(run))
+                h.queue.complete(run.taskId!!, "official slice complete")
+                val before = h.configs.campaignExecution()
+                assertEquals(h.posts.size, before.campaigns.single().actionAttempts)
+                h.controller = h.newController()
+                h.controller.restoreCommitments()
+                assertEquals(before, h.configs.campaignExecution(), "restart must not replenish any counter")
+            }
+            h.controller.tick()
+            assertEquals("necklace", selected.last(), "unlocked objectives precede the bounded training unlock")
+            assertEquals(setOf("necklace", "ring", "charm"), selected.toSet())
+            assertEquals(1, h.progress)
+            assertEquals(mapOf("ring" to 1, "charm" to 1), h.otherProgress)
+            val done = h.controller.state().campaigns.single()
+            assertEquals(CampaignStatus.COMPLETED, done.status)
+            assertEquals(h.posts.size, done.actionAttempts)
+            assertTrue(h.posts.size <= campaign.maxActions)
+            assertEquals(4, h.posts.count { it.second == "crafting" && it.first == "crafter" }, "one training craft then three objectives")
+            assertTrue(h.bankState.reservations.all().isEmpty())
+        }
+    }
+
     @Test fun `two independently approved helpers supply a training and achievement chain using actual bank stock`() = runTest {
         Fixture(this).use { h ->
             val run = h.approve()
@@ -176,6 +235,26 @@ class CampaignHelpersTest {
             assertEquals(1, h.progress)
             assertEquals(h.posts.size, h.controller.run(run.id).actionAttempts)
             assertTrue(h.bankState.reservations.all().isEmpty())
+        }
+    }
+
+    @Test fun `changed future helper quotas stop multi-goal campaign before redundant production`() = runTest {
+        Fixture(this).use { h ->
+            h.objectives = listOf("ring", "charm")
+            h.configs.putProgression(ProgressionFixtures.config)
+            val slices = ProgressionPlanner().plan(h.snapshot(), ProgressionFixtures.config).goals.map { goal ->
+                CampaignStartRequest(goal.id, "crafter", h.now, 1, 60, true,
+                    helpers = listOf(CampaignHelperRequest("miner", "bar", 1, 50)))
+            }
+            val campaign = h.controller.approveMulti(MultiGoalStartRequest(slices, 100, true)).campaigns.single()
+            h.bank = mapOf("bar" to 10) // Materials appeared after approval; do not rewrite frozen helper quotas.
+            h.controller.controlMulti(campaign.id, "resume")
+            h.controller.tick()
+            val failed = h.controller.state().campaigns.single()
+            assertEquals(CampaignStatus.FAILED, failed.status)
+            assertTrue(failed.message.contains("Frozen helper quotas"))
+            assertTrue(h.posts.isEmpty())
+            assertTrue(h.queue.list().isEmpty())
         }
     }
 

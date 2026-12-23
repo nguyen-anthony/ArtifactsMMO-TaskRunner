@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api } from '../lib/api'
-  import type { CampaignExecutionState, CampaignHelperRequest, ProgressionState } from '../lib/types'
+  import type { CampaignExecutionState, CampaignHelperRequest, CampaignStartRequest, ProgressionState } from '../lib/types'
   let { preview }: { preview: ProgressionState | null } = $props()
   let execution = $state<CampaignExecutionState | null>(null)
   let goalId = $state('')
@@ -14,6 +14,9 @@
   let acknowledge = $state(false)
   let busy = $state(false)
   let error = $state('')
+  let slices = $state<CampaignStartRequest[]>([])
+  let campaignBudget = $state(200)
+  const activeCampaign = $derived(execution?.campaigns?.find((c) => c.status === 'RUNNING' || c.status === 'PAUSED'))
   const choices = $derived((preview?.plan?.goals ?? []).filter((g) => ['gathering', 'crafting'].includes(g.type)
     && (g.remaining ?? 0) > 0 && !g.existingTaskIds.length))
   const current = $derived(execution?.runs.find((r) => r.status === 'RUNNING' || r.status === 'PAUSED'))
@@ -26,6 +29,28 @@
     try { execution = await api.campaignExecution(); error = '' } catch (e: any) { error = e.message }
   }
   refresh()
+  function selection(): CampaignStartRequest {
+    return { goalId, character, previewCapturedAtMillis: preview?.plan?.computedAtMillis ?? 0,
+      progressUnits: Number(units), maxActions: Number(budget), acknowledgeExecution: true,
+      trainingRecipeCode: train ? trainingRecipe : null, maxTrainingCrafts: train ? Number(trainingBudget) : 0,
+      helpers: helpers.map((h) => ({ ...h, quantity: Number(h.quantity), maxActions: Number(h.maxActions) })) }
+  }
+  function addSlice() {
+    slices = [...slices, selection()]
+    acknowledge = false
+  }
+  async function approveMulti() {
+    busy = true; error = ''
+    try {
+      execution = await api.approveMultiGoalCampaign({ slices, maxActions: Number(campaignBudget), acknowledgeExecution: acknowledge })
+      slices = []; acknowledge = false
+    } catch (e: any) { error = e.message } finally { busy = false }
+  }
+  async function controlMulti(id: string, operation: 'resume' | 'pause' | 'stop') {
+    busy = true; error = ''
+    try { execution = await api.controlMultiGoalCampaign(id, operation) }
+    catch (e: any) { error = e.message } finally { busy = false }
+  }
   async function approve() {
     if (!preview?.plan) return
     busy = true; error = ''
@@ -50,7 +75,7 @@
   <p class="muted">The selected specialist handles training and the achievement craft; optional helpers supply fixed material quotas first. Ordinary gathering, qualified crafting, walking-only routes, and related bank transfers only. No purchases, paid travel, gear changes, combat, events, offerings, recycling or deletion. Manual/event/raid work retains its existing priority.</p>
   {#if error}<p class="bad" role="alert">{error}</p>{/if}
   <button disabled={busy} onclick={refresh}>Refresh execution status</button>
-  {#if !current}
+  {#if !current && !activeCampaign}
     <div class="row">
       <label>Reviewed objective
         <select bind:value={goalId}><option value="">Choose a goal</option>{#each choices as g}<option value={g.id}>{g.achievementName} · {g.type} {g.target}</option>{/each}</select>
@@ -88,22 +113,49 @@
     <p class="muted">Refresh and review a preview less than two minutes old before approving. Moves and transfers also consume the action budget. Each craft produces its recipe yield, which may exceed the remaining slice units. Approval expires after six hours. Three consecutive attempts without observable progress stop the slice.</p>
     <label><input type="checkbox" bind:checked={acknowledge} /> I reviewed this goal, specialist, training and any helper quotas, and authorize creating these paused, bounded tasks. I understand Resume will perform game actions on every listed character.</label>
     <p><button disabled={busy || !acknowledge || !goalId || !character || (train && !trainingRecipe) || !preview?.config.enabled || preview.stale} onclick={approve}>Approve paused slice</button></p>
+    <h4>Finite multi-goal campaign · 2–5 reviewed slices</h4>
+    <p class="muted">Use the fields above for each objective, then add it here. One slice per goal; no replacement batches. The scheduler ranks unlocked work and fresh available materials, leaving related manual work alone. Helpers, training, moves and transfers all consume the single campaign cap. Any slice failure stops the whole campaign. No new goals, characters, recipes or spending authority are added.</p>
+    <button disabled={busy || slices.length >= 5 || !goalId || !character || (train && !trainingRecipe) || slices.some((s) => s.goalId === goalId)} onclick={addSlice}>Add reviewed selection to campaign</button>
+    {#each slices as s, i}
+      <article>
+        <strong>{s.character} · {choices.find((g) => g.id === s.goalId)?.target ?? s.goalId}</strong>
+        <p>{s.progressUnits} progress units · cap {s.maxActions} actions · training {s.trainingRecipeCode ?? 'none'} ({s.maxTrainingCrafts} crafts)</p>
+        {#each s.helpers ?? [] as h}<p>{h.character}: deliver {h.quantity} {h.itemCode} · cap {h.maxActions}</p>{/each}
+        <p class="muted">Reviewed snapshot: {date(s.previewCapturedAtMillis)}. Must still be less than two minutes old at approval; remove and re-add after refreshing.</p>
+        <button onclick={() => { slices = slices.filter((_, n) => n !== i); acknowledge = false }}>Remove selection</button>
+      </article>
+    {/each}
+    <label>Whole-campaign action cap (1–1000)<input type="number" min="1" max="1000" bind:value={campaignBudget} /></label>
+    <p class="muted">This cap is not replenished between slices and cannot exceed their combined caps. Every slice retains its own stricter cap, fixed target and approved crew. All expire together six hours after approval. Re-check the acknowledgement above after adding selections; it covers every listed slice.</p>
+    <button disabled={busy || !acknowledge || slices.length < 2 || !preview?.config.enabled || preview.stale} onclick={approveMulti}>Approve listed campaign, paused</button>
   {/if}
+  {#each [...(execution?.campaigns ?? [])].reverse() as campaign (campaign.id)}
+    <article>
+      <strong>Multi-goal campaign · {campaign.status.toLowerCase()} · {campaign.runIds.length} fixed slices</strong>
+      <p>{campaign.message}</p>
+      <p class="muted">Shared attempts {campaign.actionAttempts}/{campaign.maxActions} · expires {date(campaign.expiresAtMillis)} · existing-work waits {campaign.waitingChecks}/12. Slice details and exact authority below.</p>
+      {#if campaign.status === 'PAUSED' || campaign.status === 'RUNNING'}
+        {#if campaign.status === 'PAUSED'}<button disabled={busy} onclick={() => controlMulti(campaign.id, 'resume')}>Resume campaign — real execution</button>
+        {:else}<button disabled={busy} onclick={() => controlMulti(campaign.id, 'pause')}>Pause whole campaign</button>{/if}
+        <button disabled={busy} onclick={() => controlMulti(campaign.id, 'stop')}>Stop whole campaign</button>
+      {/if}
+    </article>
+  {/each}
   {#each [...(execution?.runs ?? [])].reverse() as run (run.id)}
     <article>
       <strong>{run.character} · {run.objectiveType} {run.target} · {run.status.toLowerCase()}</strong>
       <p>{run.message}</p>
-      <p class="muted">Official progress last read: {run.lastProgress ?? run.baselineProgress} → slice target {run.targetProgress}. Attempts {run.actionAttempts}/{run.maxActions} · task {run.taskId ? `#${run.taskId}` : 'not linked (stop and reapprove)'} · expires {date(run.expiresAtMillis)}</p>
+      <p class="muted">Official progress last read: {run.lastProgress ?? run.baselineProgress} → slice target {run.targetProgress}. Attempts {run.actionAttempts}/{run.maxActions} · task {run.taskId ? `#${run.taskId}` : run.campaignId ? 'not started — frozen campaign intent' : 'not linked (stop and reapprove)'} · expires {date(run.expiresAtMillis)}</p>
       <p>Stage: {(run.phase ?? 'SOURCING').toLowerCase()}</p>
       {#if run.training}
         <p>Approved training: <strong>{run.training.recipeCode}</strong> · {run.training.skill} {run.training.baselineLevel} → {run.training.targetLevel} · crafts {run.training.craftAttempts}/{run.training.maxCrafts}. Last official level {run.training.lastLevel ?? 'not read'}, XP {run.training.lastXp ?? 'not read'}.</p>
       {/if}
       <p class="muted">Remaining bank-backed material intent: {stock(run.materialCommitments ?? {})}. Remaining leaf shortages: {stock(run.materialShortages ?? {})}. This is a conservative maximum-batch bill, not promised output. Active claims are released on pause/preemption/stop; fresh stock must be re-acquired on resume.</p>
       {#each run.helpers ?? [] as h (h.id)}
-        <p><strong>{h.character} → {h.itemCode}</strong> · {h.status.toLowerCase()} · confirmed deposits {h.deliveredUnits}/{h.quantity} · actions {h.actionAttempts}/{h.maxActions} (shared total above) · task {h.taskId ? `#${h.taskId}` : 'unlinked — stop and review'}{h.pendingDelivery ? ' · deposit receipt awaiting reconciliation' : ''}</p>
+        <p><strong>{h.character} → {h.itemCode}</strong> · {h.status.toLowerCase()} · confirmed deposits {h.deliveredUnits}/{h.quantity} · actions {h.actionAttempts}/{h.maxActions} (shared total above) · task {h.taskId ? `#${h.taskId}` : run.campaignId ? 'not started — frozen campaign intent' : 'unlinked — stop and review'}{h.pendingDelivery ? ' · deposit receipt awaiting reconciliation' : ''}</p>
         <p class="muted">Helper material intent: {stock(h.materialCommitments)}. Shortages: {stock(h.materialShortages)}. Existing output in the helper's starting inventory is not donated; only newly produced surplus is delivered.</p>
       {/each}
-      {#if run.status === 'PAUSED' || run.status === 'RUNNING'}
+      {#if !run.campaignId && (run.status === 'PAUSED' || run.status === 'RUNNING')}
         <div class="row">
           {#if run.status === 'PAUSED'}<button disabled={busy} onclick={() => control(run.id, 'resume')}>Resume real execution</button>
           {:else}<button disabled={busy} onclick={() => control(run.id, 'pause')}>Pause campaign</button>{/if}

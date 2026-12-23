@@ -21,6 +21,212 @@ class CampaignController(
     private val helperCommitmentsChanged: (CampaignRun, CampaignHelper, Map<String, Int>?) -> Unit = { _, _, _ -> },
 ) {
     private val mutex = Mutex()
+
+    suspend fun approveMulti(request: MultiGoalStartRequest): CampaignExecutionState = mutex.withLock {
+        require(request.acknowledgeExecution) { "Explicit whole-campaign acknowledgement is required" }
+        require(request.slices.size in 2..5 && request.slices.map { it.goalId }.distinct().size == request.slices.size) {
+            "Choose 2..5 distinct objectives, one bounded slice per objective"
+        }
+        require(request.maxActions in 1..1000 && request.maxActions <= request.slices.sumOf { it.maxActions.coerceIn(1, 200) }) {
+            "Campaign budget must be 1..1000 and no larger than the sum of slice caps"
+        }
+        val previous = configs.campaignExecution()
+        requireIdle(previous)
+        val snapshot = capture()
+        val id = UUID.randomUUID().toString()
+        val expiry = clock() + 6 * 60 * 60_000L
+        val runs = request.slices.map { prepareRun(it, snapshot).copy(campaignId = id, expiresAtMillis = expiry) }
+        val campaign = MultiGoalCampaign(id, runs.map { it.id }, request.maxActions, clock(), expiry)
+        // Future slices are frozen intent only. No queue rows or live material claims yet.
+        val retained = previous.runs.takeLast(20 - runs.size) + runs
+        previous.copy(runs = retained, campaigns = previous.campaigns.filter { old -> old.runIds.all { id -> retained.any { it.id == id } } } + campaign)
+            .also { configs.putCampaignExecution(it) }
+    }
+
+    suspend fun controlMulti(id: String, operation: String): CampaignExecutionState = mutex.withLock {
+        val state = configs.campaignExecution()
+        var campaign = requireNotNull(state.campaigns.singleOrNull { it.id == id }) { "Unknown campaign" }
+        require(campaign.status == CampaignStatus.PAUSED || campaign.status == CampaignStatus.RUNNING ||
+            (operation == "stop" && campaign.status == CampaignStatus.FAILED)) { "Campaign is terminal" }
+        when (operation) {
+            "stop" -> endCampaign(campaign, CampaignStatus.FAILED, "Stopped by user; no manual work changed.", cancel = true)
+            "pause" -> {
+                val paused = state.copy(campaigns = state.campaigns.map {
+                    if (it.id == id) it.copy(status = CampaignStatus.PAUSED, message = "Paused; no further slice or action authorization.") else it
+                }, runs = state.runs.map {
+                    if (it.id == campaign.activeRunId && it.status == CampaignStatus.RUNNING) it.copy(status = CampaignStatus.PAUSED) else it
+                })
+                configs.putCampaignExecution(paused)
+                paused.runs.filter { it.campaignId == id }.forEach { run ->
+                    commitmentsChanged(run, null)
+                    run.helpers.forEach { helperCommitmentsChanged(run, it, null) }
+                }
+            }
+            "resume" -> {
+                require(campaign.status == CampaignStatus.PAUSED && clock() < campaign.expiresAtMillis) { "Campaign is running or expired" }
+                require(configs.progression().enabled) { "Enable progression previews first" }
+                campaign.activeRunId?.let { runId ->
+                    val run = state.runs.single { it.id == runId }
+                    if (run.status == CampaignStatus.PAUSED || run.status == CampaignStatus.RUNNING) {
+                        require(linksLive(run)) { "Missing/ended task links; stop and review, never regenerate" }
+                        val fresh = capture()
+                        try { restoreRunCommitments(run.copy(status = CampaignStatus.RUNNING), fresh) }
+                        catch (e: IllegalArgumentException) {
+                            save(configs.campaignExecution(), run.copy(status = CampaignStatus.PAUSED,
+                                message = "Material claims changed; campaign remains paused for review."))
+                            throw e
+                        }
+                    }
+                }
+                campaign = campaign.copy(status = CampaignStatus.RUNNING, message = "Scheduling only the frozen, approved objective slices.")
+                putCampaign(campaign)
+            }
+            else -> error("Unknown campaign operation")
+        }
+        configs.campaignExecution()
+    }
+
+    /** One durable handoff at a time; polling never replenishes authority or retries enqueue. */
+    suspend fun tick() = mutex.withLock {
+        val campaign = configs.campaignExecution().campaigns.singleOrNull { it.status == CampaignStatus.RUNNING } ?: return@withLock
+        try { advanceCampaign(campaign) }
+        catch (e: CancellationException) { throw e }
+        catch (e: IllegalArgumentException) {
+            endCampaign(campaign, CampaignStatus.FAILED, "Campaign stopped for review: ${e.message}")
+        }
+        catch (_: Exception) {
+            endCampaign(campaign, CampaignStatus.FAILED, "Scheduling/reconciliation failed; inspect persisted links and fresh progress before a new approval.")
+        }
+    }
+
+    private suspend fun advanceCampaign(campaign: MultiGoalCampaign) {
+        if (clock() >= campaign.expiresAtMillis) {
+            endCampaign(campaign, CampaignStatus.FAILED, "Campaign approval expired; budgets and goals were not renewed.")
+            return
+        }
+        if (!configs.progression().enabled) return
+        var state = configs.campaignExecution()
+        val runs = campaign.runIds.map { id -> state.runs.single { it.id == id } }
+        val active = campaign.activeRunId?.let { id -> runs.single { it.id == id } }
+        if (active != null) {
+            if (active.status == CampaignStatus.FAILED) {
+                endCampaign(campaign, CampaignStatus.FAILED, "Slice failed: ${active.message}; remaining slices will not start.")
+                return
+            }
+            if (active.status == CampaignStatus.PAUSED && active.taskId != null) {
+                putCampaign(campaign.copy(status = CampaignStatus.PAUSED, message = "Active slice paused, including material-priority yielding; review before Resume."))
+                return
+            }
+            if (active.status != CampaignStatus.COMPLETED) {
+                if (!linksLive(active)) endCampaign(campaign, CampaignStatus.FAILED, "Missing/ended task links; no automatic enqueue retry or replacement.")
+                return
+            }
+            // Completion is durable before queue finalization. Wait for every old worker to leave.
+            if (linkedRows(active).any { !it.status.isTerminal }) return
+        }
+        val snapshot = capture()
+        require(runs.all { it.season == snapshot.status.season.number && it.gameVersion == snapshot.status.version }) { "Season/version changed" }
+        val plan = ProgressionPlanner().plan(snapshot, configs.progression())
+        require(plan.queueCoverageComplete && ProgressionWorkContext(snapshot).understood) { "Queue coverage incomplete" }
+        val pending = runs.filter { it.status != CampaignStatus.COMPLETED }
+        // Only fresh official objective progress may skip work. Never count future output or receipts.
+        for (run in pending) {
+            val goal = requireNotNull(plan.goals.singleOrNull { it.id == run.goalId }) { "Objective definition changed" }
+            val progress = requireNotNull(goal.progress)
+            if (progress >= run.targetProgress) {
+                save(configs.campaignExecution(), run.copy(status = CampaignStatus.COMPLETED, lastProgress = progress,
+                    message = "Fresh official progress already satisfies the frozen slice target; skipped without actions."))
+            }
+        }
+        state = configs.campaignExecution()
+        val remaining = campaign.runIds.map { id -> state.runs.single { it.id == id } }.filter { it.status != CampaignStatus.COMPLETED }
+        if (remaining.isEmpty()) {
+            endCampaign(campaign, CampaignStatus.COMPLETED, "Every approved slice target verified from official progress; no further work authorized.")
+            return
+        }
+        if (campaign.actionAttempts >= campaign.maxActions) {
+            endCampaign(campaign, CampaignStatus.FAILED, "Whole-campaign action budget exhausted; no new slice or budget renewal.")
+            return
+        }
+        val work = ProgressionWorkContext(snapshot)
+        val eligible = remaining.filter { run ->
+            require(run.id !in campaign.startedRunIds) { "Previously started slice cannot be regenerated" }
+            val goal = plan.goals.single { it.id == run.goalId }
+            val items = run.allowedItems + run.helpers.flatMap { it.allowedItems }
+            goal.existingTaskIds.isEmpty() && items.none { work.producing(it).isNotEmpty() || work.consuming(it).isNotEmpty() }
+        }
+        if (eligible.isEmpty()) {
+            val checks = campaign.waitingChecks + 1
+            if (checks >= 12) endCampaign(campaign, CampaignStatus.FAILED, "Existing related work still blocks every slice after 12 checks; manual tasks were left alone.")
+            else putCampaign(campaign.copy(activeRunId = null, waitingChecks = checks, message = "Waiting for related existing work; check $checks/12. No output or achievement credit assumed."))
+            return
+        }
+        val floors = com.artifactsmmo.core.task.ThresholdPlanner.reserves(configs.thresholds(), configs.thresholdSettings())
+        val bank = snapshot.availableBank.mapValues { (code, n) -> (n - (floors[code] ?: 0)).coerceAtLeast(0) }
+        val next = CampaignScheduling.choose(eligible, snapshot, bank)
+        if (next.helpers.isNotEmpty()) {
+            val c = snapshot.characters.single { it.name == next.character }
+            val progress = requireNotNull(plan.goals.single { it.id == next.goalId }.progress)
+            val bill = CampaignMaterials.plan(next, progress, next.training?.let { c.levels[it.skill] }, c.inventory, bank)
+            require(next.helpers.all { it.quantity == bill.shortages[it.itemCode] }) {
+                "Frozen helper quotas no longer match current missing inputs; review instead of producing redundant material"
+            }
+        }
+        // Durable intent first. A crash at any enqueue/link write fails closed on restart.
+        putCampaign(campaign.copy(activeRunId = next.id, startedRunIds = campaign.startedRunIds + next.id,
+            message = "Selected ${next.character}: ${next.objectiveType} ${next.target}; fixed slice and remaining shared budget only."))
+        val bounded = next.copy(maxActions = minOf(next.maxActions, campaign.maxActions - campaign.actionAttempts))
+        save(configs.campaignExecution(), bounded)
+        enqueueRun(bounded)
+        val linked = configs.campaignExecution().runs.single { it.id == next.id }
+        restoreRunCommitments(linked.copy(status = CampaignStatus.RUNNING), snapshot)
+    }
+
+    private fun requireIdle(state: CampaignExecutionState) {
+        require(state.runs.none { it.status == CampaignStatus.RUNNING || it.status == CampaignStatus.PAUSED } &&
+            state.campaigns.none { it.status == CampaignStatus.RUNNING || it.status == CampaignStatus.PAUSED }) {
+            "Finish or stop the existing campaign approval first"
+        }
+    }
+
+    private fun campaignEnabled(state: CampaignExecutionState, run: CampaignRun): Boolean = run.campaignId?.let { id ->
+        state.campaigns.singleOrNull { it.id == id }?.let { it.status == CampaignStatus.RUNNING && it.activeRunId == run.id && clock() < it.expiresAtMillis } == true
+    } ?: true
+
+    private fun campaignBudgetAvailable(state: CampaignExecutionState, run: CampaignRun): Boolean = run.campaignId?.let { id ->
+        state.campaigns.singleOrNull { it.id == id }?.let { it.actionAttempts < it.maxActions } == true
+    } ?: true
+
+    private suspend fun linkedRows(run: CampaignRun): List<QueuedTask> =
+        (listOfNotNull(run.taskId) + run.helpers.mapNotNull { it.taskId }).mapNotNull { queue.get(it) }
+
+    private suspend fun linksLive(run: CampaignRun): Boolean = run.taskId?.let { queue.get(it)?.let { row -> owned(row, run) && !row.status.isTerminal } } == true &&
+        run.helpers.all { h -> h.taskId?.let { queue.get(it)?.let { row -> owned(row, run) && (!row.status.isTerminal || h.status == CampaignHelperStatus.DELIVERED) } } == true }
+
+    private suspend fun putCampaign(campaign: MultiGoalCampaign) {
+        val state = configs.campaignExecution()
+        configs.putCampaignExecution(state.copy(campaigns = state.campaigns.map { if (it.id == campaign.id) campaign else it }))
+    }
+
+    private suspend fun endCampaign(campaign: MultiGoalCampaign, status: CampaignStatus, message: String, cancel: Boolean = false) {
+        // Read latest counters: an error after a write must not roll back durable debits/handoff markers.
+        val state = configs.campaignExecution()
+        // Revoke the group AND all unstarted/active slices in one write. A restart may not
+        // strand paused child approvals behind an already-terminal parent.
+        val ended = state.copy(campaigns = state.campaigns.map {
+            if (it.id == campaign.id) it.copy(status = status, message = message) else it
+        }, runs = state.runs.map {
+            if (it.id in campaign.runIds && (it.status == CampaignStatus.PAUSED || it.status == CampaignStatus.RUNNING))
+                it.copy(status = CampaignStatus.FAILED, message = message, reservedItems = emptyMap()) else it
+        })
+        configs.putCampaignExecution(ended)
+        for (run in ended.runs.filter { it.id in campaign.runIds }) {
+            commitmentsChanged(run, null)
+            run.helpers.forEach { helperCommitmentsChanged(run, it, null) }
+            if (cancel) linkedRows(run).filter { owned(it, run) && !it.status.isTerminal }.forEach { queue.cancel(it.id, "Campaign stopped") }
+        }
+    }
+
     suspend fun state(): CampaignExecutionState = mutex.withLock {
         val state = configs.campaignExecution()
         val reconciled = state.copy(runs = state.runs.map { run ->
@@ -41,14 +247,22 @@ class CampaignController(
     }
 
     suspend fun approve(request: CampaignStartRequest): CampaignExecutionState = mutex.withLock {
+        val previous = configs.campaignExecution()
+        requireIdle(previous)
+        val run = prepareRun(request, capture())
+        val retained = previous.runs.takeLast(19) + run
+        configs.putCampaignExecution(previous.copy(runs = retained,
+            campaigns = previous.campaigns.filter { old -> old.runIds.all { id -> retained.any { it.id == id } } }))
+        enqueueRun(run)
+        configs.campaignExecution()
+    }
+
+    private suspend fun prepareRun(request: CampaignStartRequest, snapshot: ProgressionSnapshot): CampaignRun {
         require(request.acknowledgeExecution) { "Explicit execution acknowledgement is required" }
         require(request.progressUnits in 1..25 && request.maxActions in 1..200) { "Progress must be 1..25 units and action budget 1..200" }
         require(clock() - request.previewCapturedAtMillis in 0..120_000L) { "Review a preview captured in the last two minutes" }
-        val previous = configs.campaignExecution()
-        require(previous.runs.none { it.status == CampaignStatus.RUNNING || it.status == CampaignStatus.PAUSED }) { "Finish or stop the existing campaign slice first" }
         val config = configs.progression()
         require(config.enabled) { "Enable and review progression previews first" }
-        val snapshot = capture()
         val plan = ProgressionPlanner().plan(snapshot, config)
         require(plan.queueCoverageComplete) { "Complete queue coverage is required" }
         val goal = requireNotNull(plan.goals.singleOrNull { it.id == request.goalId }) { "Goal changed; refresh the preview" }
@@ -139,12 +353,14 @@ class CampaignController(
             h.copy(materialCommitments = helperBill.commitments, materialShortages = helperBill.shortages)
         }
         run = run.copy(materialCommitments = bill.commitments, materialShortages = bill.shortages, helpers = plannedHelpers)
+        return run
+    }
+
+    private suspend fun enqueueRun(run: CampaignRun) {
         // Approval precedes enqueue. A crash here leaves a paused orphan, never an auto-replayed action.
-        val saved = CampaignExecutionState(previous.runs.takeLast(19) + run)
-        configs.putCampaignExecution(saved)
         val spec = TaskSpec.CampaignRun(run.id)
         val task = requireNotNull(queue.enqueue(NewTask(spec.typeName, spec.toJson(), TaskSource.SYSTEM,
-            priority = 25, assignedCharacter = character.name, requirements = TaskRequirements(allowedCharacters = setOf(character.name)),
+            priority = 25, assignedCharacter = run.character, requirements = TaskRequirements(allowedCharacters = setOf(run.character)),
             dedupeKey = "campaign:${run.id}", expiresAtMillis = run.expiresAtMillis))) { "Campaign task already exists; inspect approval before retrying" }
         val linkedHelpers = run.helpers.map { h ->
             val childSpec = TaskSpec.CampaignRun(run.id, h.id)
@@ -153,9 +369,9 @@ class CampaignController(
                 dedupeKey = "campaign:${run.id}:${h.id}", expiresAtMillis = run.expiresAtMillis))) { "Helper task link failed; stop and review the paused approval" }
             h.copy(taskId = child.id)
         }
+        val saved = configs.campaignExecution()
         val linked = saved.copy(runs = saved.runs.map { if (it.id == run.id) it.copy(taskId = task.id, helpers = linkedHelpers) else it })
         configs.putCampaignExecution(linked)
-        linked
     }
 
     suspend fun pause(id: String): CampaignExecutionState = update(id) { it.copy(status = CampaignStatus.PAUSED, message = "Paused; no further campaign actions authorized.") }
@@ -163,6 +379,7 @@ class CampaignController(
     suspend fun resume(id: String): CampaignExecutionState = mutex.withLock {
         val state = configs.campaignExecution()
         val run = requireNotNull(state.runs.find { it.id == id })
+        require(run.campaignId == null) { "Use whole-campaign controls for scheduler-owned slices" }
         // Even with no budget left, resume may reconcile an ambiguous final response.
         // The executor must verify truth before failing; debit still forbids another action.
         require(run.status == CampaignStatus.PAUSED && clock() < run.expiresAtMillis) { "Approval is terminal or expired" }
@@ -186,6 +403,7 @@ class CampaignController(
     suspend fun stop(id: String): CampaignExecutionState = mutex.withLock {
         val state = configs.campaignExecution()
         val run = requireNotNull(state.runs.find { it.id == id })
+        require(run.campaignId == null) { "Use whole-campaign controls for scheduler-owned slices" }
         val saved = save(state, run.copy(status = CampaignStatus.FAILED, message = "Stopped by user; no manual work changed."))
         (listOfNotNull(run.taskId) + run.helpers.mapNotNull { it.taskId }).forEach { taskId ->
             queue.get(taskId)?.takeIf { owned(it, run) && !it.status.isTerminal }?.let { queue.cancel(taskId, "Campaign slice stopped") }
@@ -220,7 +438,7 @@ class CampaignController(
                 }
                 owned(task, run) && (run.status == CampaignStatus.COMPLETED || run.status == CampaignStatus.FAILED ||
                     spec.helperId?.let { id -> run.helpers.any { it.id == id && it.status == CampaignHelperStatus.DELIVERED } } == true ||
-                    (run.status == CampaignStatus.RUNNING && configs.progression().enabled &&
+                     (run.status == CampaignStatus.RUNNING && campaignEnabled(configs.campaignExecution(), run) && configs.progression().enabled &&
                         (spec.helperId != null || run.helpers.all { it.status == CampaignHelperStatus.DELIVERED })))
             }
         } catch (e: CancellationException) { throw e }
@@ -260,8 +478,8 @@ class CampaignController(
         val state = configs.campaignExecution()
         val run = requireNotNull(state.runs.find { it.id == id })
         val h = run.helpers.single { it.id == helperId }
-        if (!owned(task, run) || run.status != CampaignStatus.RUNNING || !configs.progression().enabled || clock() >= run.expiresAtMillis ||
-            run.actionAttempts >= run.maxActions || h.actionAttempts >= h.maxActions || h.status == CampaignHelperStatus.DELIVERED || h.pendingDelivery != null) return@withLock null
+        if (!owned(task, run) || run.status != CampaignStatus.RUNNING || !campaignEnabled(state, run) || !configs.progression().enabled || clock() >= run.expiresAtMillis ||
+            run.actionAttempts >= run.maxActions || !campaignBudgetAvailable(state, run) || h.actionAttempts >= h.maxActions || h.status == CampaignHelperStatus.DELIVERED || h.pendingDelivery != null) return@withLock null
         val craft = action.kind == "craft" && action.code == h.itemCode
         if (craft && h.craftAttempts >= rootCraftLimit(run.forHelper(h))) return@withLock null
         val attempt = h.actionAttempts + 1
@@ -317,8 +535,8 @@ class CampaignController(
     suspend fun debit(id: String, task: QueuedTask, reserved: Map<String, Int>, rootCraft: Boolean = false, trainingCraft: Boolean = false): Boolean = mutex.withLock {
         val state = configs.campaignExecution()
         val run = requireNotNull(state.runs.find { it.id == id })
-        if (run.status != CampaignStatus.RUNNING || !owned(task, run) || !configs.progression().enabled ||
-            run.actionAttempts >= run.maxActions || clock() >= run.expiresAtMillis) return@withLock false
+        if (run.status != CampaignStatus.RUNNING || !campaignEnabled(state, run) || !owned(task, run) || !configs.progression().enabled ||
+            run.actionAttempts >= run.maxActions || !campaignBudgetAvailable(state, run) || clock() >= run.expiresAtMillis) return@withLock false
         if (rootCraft && run.rootCraftAttempts >= rootCraftLimit(run)) return@withLock false
         if (trainingCraft && run.training?.let { it.craftAttempts < it.maxCrafts && it.noXpObservations < 3 } != true) return@withLock false
         save(state, run.copy(actionAttempts = run.actionAttempts + 1, pendingAction = true, reservedItems = reserved,
@@ -338,11 +556,15 @@ class CampaignController(
     private suspend fun update(id: String, change: (CampaignRun) -> CampaignRun): CampaignExecutionState = mutex.withLock {
         val state = configs.campaignExecution()
         val run = requireNotNull(state.runs.find { it.id == id })
+        require(run.campaignId == null) { "Use whole-campaign controls for scheduler-owned slices" }
         require(run.status == CampaignStatus.RUNNING || run.status == CampaignStatus.PAUSED) { "Campaign approval is terminal" }
         save(state, change(run))
     }
     private suspend fun save(state: CampaignExecutionState, run: CampaignRun): CampaignExecutionState =
-        state.copy(runs = state.runs.map { if (it.id == run.id) run else it }).also {
+        state.copy(runs = state.runs.map { if (it.id == run.id) run else it }, campaigns = state.campaigns.map { campaign ->
+            if (campaign.id != run.campaignId) campaign else campaign.copy(actionAttempts = campaign.actionAttempts +
+                (run.actionAttempts - state.runs.single { it.id == run.id }.actionAttempts).coerceAtLeast(0))
+        }).also {
             configs.putCampaignExecution(it)
             commitmentsChanged(run, null)
             run.helpers.forEach { helperCommitmentsChanged(run, it, null) }
@@ -352,7 +574,7 @@ class CampaignController(
     suspend fun restoreCommitments() = mutex.withLock {
         val state = configs.campaignExecution()
         if (!configs.progression().enabled) return@withLock
-        val active = state.runs.filter { run -> run.status == CampaignStatus.RUNNING && clock() < run.expiresAtMillis &&
+        val active = state.runs.filter { run -> run.status == CampaignStatus.RUNNING && campaignEnabled(state, run) && clock() < run.expiresAtMillis &&
             run.taskId?.let { queue.get(it)?.status?.isTerminal == false } == true }
         if (active.isEmpty()) return@withLock
         val snapshot = try { capture() }

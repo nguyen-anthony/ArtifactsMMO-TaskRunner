@@ -226,8 +226,14 @@ export interface CampaignRun {
   training?: CampaignTraining | null; phase: CampaignPhase; recipes: Record<string, CampaignRecipe>
   materialCommitments: Record<string, number>; materialShortages: Record<string, number>
   helpers: CampaignHelper[]
+  campaignId?: string | null
 }
-export interface CampaignExecutionState { runs: CampaignRun[] }
+export interface MultiGoalStartRequest { slices: CampaignStartRequest[]; maxActions: number; acknowledgeExecution: boolean }
+export interface MultiGoalCampaign {
+  id: string; runIds: string[]; maxActions: number; createdAtMillis: number; expiresAtMillis: number; status: CampaignStatus
+  actionAttempts: number; activeRunId?: string | null; startedRunIds: string[]; waitingChecks: number; message: string
+}
+export interface CampaignExecutionState { runs: CampaignRun[]; campaigns: MultiGoalCampaign[] }
 export interface RateWindow { limit: number; windowMillis: number; used: number }
 
 export interface Catalog {
