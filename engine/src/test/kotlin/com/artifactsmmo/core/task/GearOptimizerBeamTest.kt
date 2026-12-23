@@ -142,6 +142,28 @@ class GearOptimizerBeamTest {
         assertEquals(1.0, result.optimizedScore.winRate)
     }
 
+    @Test
+    fun adequateFoodNeedsTwentyFullHealsOfUsableFood() = runTest {
+        val items = listOf(
+            item("cooked_salmon", "consumable", 1, SimpleEffect("heal", 400, "")),
+            item("sticky_sword", "weapon", 5, SimpleEffect("attack_earth", 16, "")),
+        )
+        val json = headersOf(HttpHeaders.ContentType, "application/json")
+        val engine = MockEngine { req ->
+            val path = req.url.encodedPath
+            val item = items.firstOrNull { path == "/items/${it.code}" }
+            if (item != null) respond("""{"data":${Json.encodeToString(Item.serializer(), item)}}""", HttpStatusCode.OK, json)
+            else respond("""{"data":[],"pages":1}""", HttpStatusCode.OK, json)
+        }
+        val client = ArtifactsMMOClient(token = "t", baseUrl = "http://test", engine = engine)
+        val helper = ActionHelper(client, ContentCache(client.content), BankState(client, this))
+        val optimizer = GearOptimizer(helper, KnownLoadoutStore(File.createTempFile("gear-food", ".json").also { it.delete(); it.deleteOnExit() }))
+
+        // 205 max HP × 20 = 4100 HP: 10 salmon (4000) is short, 11 (4400) is enough.
+        assertEquals(false, optimizer.hasAdequateFood(character(), mapOf("cooked_salmon" to 10, "sticky_sword" to 50)))
+        assertEquals(true, optimizer.hasAdequateFood(character(), mapOf("cooked_salmon" to 11)))
+    }
+
     private fun slime() = Monster(
         name = "Blue Slime", code = "blue_slime", level = 6, type = "normal", hp = 120,
         attackFire = 0, attackEarth = 0, attackWater = 8, attackAir = 0,

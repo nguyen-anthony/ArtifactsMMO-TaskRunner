@@ -54,13 +54,26 @@ class LoadoutHeuristicTest {
     }
 
     @Test
-    fun cycleSecondsAppliesHasteRestAndMinimums() {
-        // 20 turns -> 40s, 10% haste -> 36s; 30% HP lost -> 30s rest.
-        assertEquals(66.0, GearOptimizer.cycleSeconds(20.0, 10, 0.30), 1e-9)
+    fun cycleSecondsAppliesHasteRecoveryAndMinimums() {
+        // 20 turns -> 40s, 10% haste -> 36s; 30% of 1000 HP = 300 HP rested at 5 HP/s -> 60s.
+        assertEquals(96.0, GearOptimizer.cycleSeconds(20.0, 10, 0.30, 1000, foodAvailable = false), 1e-9)
+        // With food: one 3s eat per full heal -> 0.30 × 3s.
+        assertEquals(36.9, GearOptimizer.cycleSeconds(20.0, 10, 0.30, 1000, foodAvailable = true), 1e-9)
         // Fight cooldown floor 5s, rest floor 3s.
-        assertEquals(8.0, GearOptimizer.cycleSeconds(1.0, 0, 0.01), 1e-9)
-        // No HP lost -> no rest.
-        assertEquals(5.0, GearOptimizer.cycleSeconds(1.0, 0, 0.0), 1e-9)
+        assertEquals(8.0, GearOptimizer.cycleSeconds(1.0, 0, 0.01, 1000, foodAvailable = false), 1e-9)
+        // No HP lost -> no recovery.
+        assertEquals(5.0, GearOptimizer.cycleSeconds(1.0, 0, 0.0, 1000, foodAvailable = false), 1e-9)
+    }
+
+    @Test
+    fun foodMakesProspectingBootsWorthTheExtraDamageTaken() {
+        // Cultist alchemist sims at L50: cultist_boots 20.8 turns, 765/1910 HP lost, 470 PP;
+        // enchanter_boots 20.7 turns, 945/1860 HP lost, 590 PP (both 7 haste).
+        fun rank(turns: Double, lost: Int, maxHp: Int, pp: Int, food: Boolean) = GearOptimizer.rankSeconds(
+            GearOptimizer.cycleSeconds(turns, 7, lost.toDouble() / maxHp, maxHp, food), pp, dropFocus = true,
+        )
+        assertTrue(rank(20.7, 945, 1860, 590, food = true) < rank(20.8, 765, 1910, 470, food = true))
+        assertTrue(rank(20.7, 945, 1860, 590, food = false) > rank(20.8, 765, 1910, 470, food = false))
     }
 
     @Test

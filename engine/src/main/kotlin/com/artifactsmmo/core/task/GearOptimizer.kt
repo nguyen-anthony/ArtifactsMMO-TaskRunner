@@ -17,7 +17,7 @@ internal fun withoutThreatIfPossible(items: List<Item>): List<Item> =
  * Design principles:
  *  - Gear/weapon search uses a whole-loadout HEURISTIC ([evaluateLoadout]), not
  *    per-candidate simulation. Solo loadouts are ranked by expected seconds per kill
- *    ([cycleSeconds]: fight cooldown incl. haste + rest needed to recover lost HP), so
+ *    ([cycleSeconds]: fight cooldown incl. haste + eating or resting off the lost HP), so
  *    damage, HP, resistance and haste are traded in one common currency.
  *  - Real API sim is used only for: the baseline score, one post-gear-pass score (feeds
  *    the utility pass), the utility slot greedy pass itself, and the final validation —
@@ -99,7 +99,7 @@ class GearOptimizer(
         const val DROP_FOCUS_RELATIVE_TOLERANCE = 0.02
         /** Monster HP left in lost fights: differences below 2% of its max HP are noise. */
         const val LOSS_MONSTER_HP_EPSILON = 0.02
-        const val OPTIMIZER_VERSION = "loadout-beam-v4"
+        const val OPTIMIZER_VERSION = "loadout-beam-v5"
         /** Combat XP is 0 once the character is this many levels above the monster (API docs). */
         const val NO_XP_LEVEL_GAP = 10
         const val MAX_COMBAT_LEVEL = 50
@@ -138,7 +138,7 @@ class GearOptimizer(
             "boost_prospecting", "boost_critical_strike"
         )
 
-        internal fun evaluateLoadout(stats: Character, monster: Monster): LoadoutHeuristic {
+        internal fun evaluateLoadout(stats: Character, monster: Monster, foodAvailable: Boolean = false): LoadoutHeuristic {
             fun multiplier(resistance: Int): Double = (1.0 - resistance / 100.0).coerceAtLeast(0.0)
             val critMultiplier = 1.0 + 0.5 * stats.criticalStrike.coerceIn(0, 100) / 100.0
             val monsterCritMultiplier = 1.0 + 0.5 * monster.criticalStrike.coerceIn(0, 100) / 100.0
@@ -167,7 +167,7 @@ class GearOptimizer(
             val hpLost = monsterHits * expectedIncoming
             val hpLostFraction = hpLost / stats.maxHp.coerceAtLeast(1)
             val safe = hpLostFraction <= SAFE_HP_LOSS_FRACTION && turns <= MAX_FIGHT_TURNS
-            val cycle = cycleSeconds(turns, stats.haste, hpLostFraction)
+            val cycle = cycleSeconds(turns, stats.haste, hpLostFraction, stats.maxHp, foodAvailable)
             return LoadoutHeuristic(
                 combatRatio = survivalTurns / killTurns.coerceAtLeast(1.0),
                 expectedDamage = expectedDamage,
@@ -209,20 +209,55 @@ class GearOptimizer(
 
         /**
          * Seconds one kill costs: the fight cooldown (`turns × 2`, reduced 1% per haste point,
-         * min 5s) plus recovering the HP it cost (rest = 1s per 1% HP missing, min 3s). Food
-         * recovers faster in wall time but costs items in proportion to the same HP, so this
-         * is the common currency for "kill fast" vs "take less damage" vs haste.
+         * min 5s) plus recovering the HP it cost. With [foodAvailable] (see [ADEQUATE_FOOD_HEALS])
+         * recovery is eating: one use action ([FoodPlanner.USE_SECONDS]) per full heal, so its
+         * share is `USE_SECONDS × hpLostFraction`. Without food it is resting
+         * ([FoodPlanner.restSeconds]: 1s per 5 HP, min 3s).
          */
-        fun cycleSeconds(turns: Double, haste: Int, hpLostFraction: Double): Double {
+        fun cycleSeconds(turns: Double, haste: Int, hpLostFraction: Double, maxHp: Int, foodAvailable: Boolean): Double {
             val fight = (turns * 2.0 * (1.0 - haste.coerceIn(0, 100) / 100.0)).coerceAtLeast(5.0)
-            val lostPercent = (hpLostFraction * 100.0).coerceAtLeast(0.0)
-            val recovery = if (lostPercent <= 0.0) 0.0 else kotlin.math.ceil(lostPercent).coerceAtLeast(3.0)
+            val lost = hpLostFraction.coerceAtLeast(0.0)
+            val recovery = when {
+                lost <= 0.0 -> 0.0
+                foodAvailable -> FoodPlanner.USE_SECONDS * lost
+                else -> FoodPlanner.restSeconds(kotlin.math.ceil(lost * maxHp.coerceAtLeast(1)).toInt()).toDouble()
+            }
             return fight + recovery
         }
+
+        /** Food counts as available when usable food in inventory + bank heals this many × max HP. */
+        const val ADEQUATE_FOOD_HEALS = 20
     }
 
     /** Records which monster each character was most recently optimized for. */
     private val lastOptimizedFor = mutableMapOf<String, String>()
+
+    /** Per character: whether adequate food was available at the start of its latest optimize. */
+    private val foodAvailable = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+    private fun hasFood(characterName: String): Boolean = foodAvailable[characterName] ?: false
+
+    /**
+     * True when the usable combat food in [char]'s inventory plus the bank it may draw from
+     * heals at least [ADEQUATE_FOOD_HEALS] × max HP; then HP lost is priced as eating time.
+     */
+    internal suspend fun hasAdequateFood(char: Character, bank: Map<String, Int>?): Boolean {
+        val stock = mutableMapOf<String, Int>()
+        char.inventory.filter { it.quantity > 0 }.forEach { stock.merge(it.code, it.quantity, Int::plus) }
+        bankView(char, bank).forEach { (code, qty) -> if (qty > 0) stock.merge(code, qty, Int::plus) }
+        val needed = ADEQUATE_FOOD_HEALS.toLong() * char.maxHp.coerceAtLeast(1)
+        var healHp = 0L
+        for ((code, qty) in stock) {
+            if (code in ActionHelper.FOOD_EXCLUDED_FROM_COMBAT) continue
+            val item = try { helper.contentCache.getItemOrNull(code) } catch (_: Exception) { null } ?: continue
+            if (item.type != "consumable" || !ItemLevel.usableAt(char, item)) continue
+            val heal = item.effects.firstOrNull { it.code == "heal" }?.value ?: continue
+            if (heal <= 0) continue
+            healHp += heal.toLong() * qty
+            if (healHp >= needed) return true
+        }
+        return false
+    }
 
     data class GearScore(
         val winRate: Double,
@@ -332,6 +367,7 @@ class GearOptimizer(
     suspend fun optimizeWithCacheHint(char: Character, monsterCode: String, bank: Map<String, Int>? = null): OptimizationResult {
         val cached = knownLoadoutStore.find(char.name, char.level, monsterCode, OPTIMIZER_VERSION)
         if (cached != null && requiredItemsAvailable(char, cached.requiredItems, bank)) {
+            foodAvailable[char.name] = hasAdequateFood(char, bank)
             val plan = buildActionsForTarget(char, cached.gear, cached.utilities, bank)
             val verifySim = try {
                 helper.simulateFightWithSlotAndUtilityOverrides(
@@ -394,6 +430,7 @@ class GearOptimizer(
     suspend fun optimize(char: Character, monsterCode: String, bank: Map<String, Int>? = null): OptimizationResult {
         val monster = try { helper.contentCache.getMonster(monsterCode) }
                       catch (_: Exception) { return emptyResult(char) }
+        foodAvailable[char.name] = hasAdequateFood(char, bank)
 
         // Baseline — always API sim for an accurate starting score (as currently equipped,
         // including any utility potions)
@@ -839,7 +876,7 @@ class GearOptimizer(
         fun rank(base: Character, slot: String, current: Item?, pool: List<Item>): List<Item> =
             pool.map { item ->
                 val stats = if (current?.code == item.code) base else base.applyItemDelta(current, item)
-                item to evaluateLoadout(stats, monster)
+                item to evaluateLoadout(stats, monster, hasFood(stats.name))
             }.sortedWith(
                 compareBy<Pair<Item, LoadoutHeuristic>, LoadoutHeuristic>(ranking) { it.second }
                     .thenByDescending { it.first.level }
@@ -882,7 +919,7 @@ class GearOptimizer(
             loadout = loadout,
             usedQuantities = usedQuantities,
             stats = stats,
-            heuristic = evaluateLoadout(stats, monster),
+            heuristic = evaluateLoadout(stats, monster, hasFood(stats.name)),
             changedSlots = changed,
             signature = loadoutSignature(loadout)
         )
@@ -1272,7 +1309,8 @@ class GearOptimizer(
         val lossFraction = simulatedLoss
             ?: monster?.let { evaluateLoadout(stats, it).hpLostFraction.coerceIn(0.0, 1.0) }
             ?: 0.0
-        val cycle = if (turns == Double.MAX_VALUE) Double.MAX_VALUE else cycleSeconds(turns, stats.haste, lossFraction)
+        val cycle = if (turns == Double.MAX_VALUE) Double.MAX_VALUE
+            else cycleSeconds(turns, stats.haste, lossFraction, maxHp, hasFood(stats.name))
         val dropFocus = monster != null && noCombatXp(stats.level, monster.level)
         val lossMonsterHp = sim.results.filter { it.result != "win" }
             .map { it.monsterHpRemainingFraction() ?: 1.0 }
