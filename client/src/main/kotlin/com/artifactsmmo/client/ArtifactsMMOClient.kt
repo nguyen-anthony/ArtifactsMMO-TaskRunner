@@ -1,8 +1,10 @@
 package com.artifactsmmo.client
 
+import com.artifactsmmo.client.gateway.CooldownTracker
+import com.artifactsmmo.client.gateway.RateLimiter
 import com.artifactsmmo.client.services.*
 import io.ktor.client.*
-import kotlinx.coroutines.runBlocking
+import io.ktor.client.engine.HttpClientEngine
 
 /**
  * Main client for interacting with the ArtifactsMMO API
@@ -26,7 +28,16 @@ class ArtifactsMMOClient(
     baseUrl: String = "https://api.artifactsmmo.com",
     enableLogging: Boolean = false,
     requestTimeoutMillis: Long = 30_000,
-    connectTimeoutMillis: Long = 10_000
+    connectTimeoutMillis: Long = 10_000,
+    /** Share one limiter per process: ArtifactsMMO rate limits are per IP. */
+    val rateLimiter: RateLimiter = RateLimiter(),
+    /** Per-character cooldown expirations learned from responses. */
+    val cooldowns: CooldownTracker = CooldownTracker(),
+    retry: RetryConfig = RetryConfig(),
+    /** Override the HTTP engine (tests use Ktor's MockEngine). */
+    engine: HttpClientEngine? = null,
+    /** How long `GET /characters/{name}` may be answered from the last observed state; 0 disables. */
+    characterCacheTtlMillis: Long = 60_000,
 ) : AutoCloseable {
 
     private val config = ArtifactsClientConfig(
@@ -37,60 +48,76 @@ class ArtifactsMMOClient(
         connectTimeoutMillis = connectTimeoutMillis
     )
 
-    private val httpClient: HttpClient = HttpClientFactory(config).create()
+    private val httpClient: HttpClient = HttpClientFactory(config, engine).create()
+
+    /** The gateway every service call goes through (rate limits, retries, cooldowns). */
+    val transport = ApiTransport(httpClient, rateLimiter, cooldowns, retry,
+        characterCache = com.artifactsmmo.client.gateway.CharacterCache(characterCacheTtlMillis))
 
     /**
      * Character management service
      */
-    val characters = CharacterService(httpClient)
+    val characters = CharacterService(transport)
 
     /**
      * Character actions service (move, fight, gather, craft, etc.)
      */
-    val actions = ActionService(httpClient)
+    val actions = ActionService(transport)
 
     /**
      * Bank operations service
      */
-    val bank = BankService(httpClient)
+    val bank = BankService(transport)
 
     /**
      * Grand Exchange trading service
      */
-    val grandExchange = GrandExchangeService(httpClient)
+    val grandExchange = GrandExchangeService(transport)
 
     /**
      * Game content queries (items, monsters, resources, maps)
      */
-    val content = ContentService(httpClient)
+    val content = ContentService(transport)
 
     /**
      * NPC trading service
      */
-    val npc = NPCService(httpClient)
+    val npc = NPCService(transport)
 
     /**
      * Task operations service
      */
-    val tasks = TaskService(httpClient)
+    val tasks = TaskService(transport)
 
     /**
      * Combat simulation service (requires Member or Founder account)
      */
-    val simulation = SimulationService(httpClient)
+    val simulation = SimulationService(transport)
 
     /**
      * Account details service
      */
-    val account = AccountService(httpClient)
+    val account = AccountService(transport)
 
     /**
      * Game events service
      */
-    val events = EventService(httpClient)
+    val events = EventService(transport)
 
     /** Scheduled raid definitions and active raid state. */
-    val raids = RaidService(httpClient)
+    val raids = RaidService(transport)
+
+    /** Season 9 Seasonal Altar daily offerings. */
+    val offerings = OfferingService(transport)
+
+    /** True when this client points at the sandbox server (never production). */
+    val isSandbox: Boolean = isSandboxUrl(baseUrl)
+
+    /**
+     * Sandbox-only cheats (give items/XP/gold, clear cooldowns, teleport, spawn events).
+     * Every call throws [IllegalStateException] unless [isSandbox], so it can never hit production.
+     */
+    val sandbox = SandboxService(transport, isSandbox)
 
     /**
      * Close the HTTP client and release resources
@@ -100,6 +127,12 @@ class ArtifactsMMOClient(
     }
 
     companion object {
+        const val PRODUCTION_URL = "https://api.artifactsmmo.com"
+        const val SANDBOX_URL = "https://api.sandbox.artifactsmmo.com"
+
+        fun isSandboxUrl(url: String): Boolean =
+            runCatching { java.net.URI(url).host }.getOrNull()?.startsWith("api.sandbox.") == true
+
         /**
          * Create a client with a token
          */
@@ -126,55 +159,3 @@ inline fun <T> useArtifactsClient(
 ): T {
     return ArtifactsMMOClient.withToken(token, enableLogging).use(block)
 }
-
-/**
- * Blocking version of the client for non-coroutine contexts
- */
-class BlockingArtifactsMMOClient(
-    token: String? = null,
-    baseUrl: String = "https://api.artifactsmmo.com",
-    enableLogging: Boolean = false
-) : AutoCloseable {
-
-    private val client = ArtifactsMMOClient(
-        token = token,
-        baseUrl = baseUrl,
-        enableLogging = enableLogging
-    )
-
-    /**
-     * Character management service
-     */
-    val characters = BlockingCharacterService(client.characters)
-
-    /**
-     * Character actions service
-     */
-    val actions = BlockingActionService(client.actions)
-
-    override fun close() {
-        client.close()
-    }
-}
-
-/**
- * Blocking wrapper for CharacterService
- */
-class BlockingCharacterService(private val service: CharacterService) {
-    fun getCharacter(name: String) = runBlocking { service.getCharacter(name) }
-    fun getMyCharacters() = runBlocking { service.getMyCharacters() }
-    fun createCharacter(name: String, skin: String) = runBlocking { service.createCharacter(name, skin) }
-    fun deleteCharacter(name: String) = runBlocking { service.deleteCharacter(name) }
-}
-
-/**
- * Blocking wrapper for ActionService
- */
-class BlockingActionService(private val service: ActionService) {
-    fun move(characterName: String, x: Int, y: Int) = runBlocking { service.move(characterName, x, y) }
-    fun fight(characterName: String, participants: List<String> = emptyList()) = runBlocking { service.fight(characterName, participants) }
-    fun gather(characterName: String) = runBlocking { service.gather(characterName) }
-    fun craft(characterName: String, itemCode: String, quantity: Int = 1) = runBlocking { service.craft(characterName, itemCode, quantity) }
-    fun rest(characterName: String) = runBlocking { service.rest(characterName) }
-}
-

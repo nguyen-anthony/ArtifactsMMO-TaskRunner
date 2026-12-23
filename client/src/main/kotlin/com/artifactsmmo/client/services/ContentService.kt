@@ -1,5 +1,6 @@
 package com.artifactsmmo.client.services
 
+import com.artifactsmmo.client.ApiTransport
 import com.artifactsmmo.client.BaseApiService
 import com.artifactsmmo.client.models.*
 import io.ktor.client.*
@@ -8,7 +9,17 @@ import io.ktor.client.request.parameter
 /**
  * Service for game content queries (items, monsters, resources, maps, etc.)
  */
-class ContentService(client: HttpClient) : BaseApiService(client) {
+class ContentService(transport: ApiTransport) : BaseApiService(transport) {
+
+    /** Public season/version identity; used to reject mixed-season progression snapshots. */
+    suspend fun getGameStatus(): GameStatus = get<ApiResponse<GameStatus>>("/").data
+
+    /** Full public definitions, used to reconcile account progress against the current season. */
+    suspend fun getAchievements(page: Int = 1, size: Int = 25): DataPage<Achievement> =
+        get("/achievements") {
+            parameter("page", page)
+            parameter("size", size)
+        }
 
     /**
      * Get all items with optional filters
@@ -157,6 +168,14 @@ class ContentService(client: HttpClient) : BaseApiService(client) {
         return get<ApiResponse<NPC>>("/npcs/details/$code").data
     }
 
+    /** Every NPC trade entry across all NPCs (`GET /npcs/items`). */
+    suspend fun getAllNPCItems(page: Int = 1, size: Int = 100): DataPage<NPCItem> {
+        return get<DataPage<NPCItem>>("/npcs/items") {
+            parameter("page", page)
+            parameter("size", size)
+        }
+    }
+
     /**
      * Get items sold/bought by an NPC
      */
@@ -171,4 +190,3 @@ class ContentService(client: HttpClient) : BaseApiService(client) {
         }
     }
 }
-

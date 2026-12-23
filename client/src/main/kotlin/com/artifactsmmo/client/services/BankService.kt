@@ -1,14 +1,22 @@
 package com.artifactsmmo.client.services
 
+import com.artifactsmmo.client.ApiTransport
 import com.artifactsmmo.client.BaseApiService
 import com.artifactsmmo.client.models.*
 import io.ktor.client.*
 import io.ktor.client.request.parameter
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Service for bank operations
  */
-class BankService(client: HttpClient) : BaseApiService(client) {
+class BankService(transport: ApiTransport) : BaseApiService(transport) {
+    private val itemWithdrawMutex = Mutex()
+    /** Optional process-level reservation check; all item withdrawals still use ApiTransport. */
+    var beforeWithdrawItems: suspend (String, List<SimpleItem>) -> Unit = { _, _ -> }
+    /** Successful withdrawals consume owner-managed claims before another caller can check surplus. */
+    var afterWithdrawItems: (String, List<SimpleItem>) -> Unit = { _, _ -> }
 
     /**
      * Get bank details
@@ -54,15 +62,17 @@ class BankService(client: HttpClient) : BaseApiService(client) {
     /**
      * Withdraw items from the bank
      */
-    suspend fun withdrawItems(characterName: String, items: List<SimpleItem>): BankItemTransactionData {
-        return post<ApiResponse<BankItemTransactionData>>("/my/$characterName/action/bank/withdraw/item", items).data
+    suspend fun withdrawItems(characterName: String, items: List<SimpleItem>): BankItemTransactionData = itemWithdrawMutex.withLock {
+        beforeWithdrawItems(characterName, items)
+        val result = post<ApiResponse<BankItemTransactionData>>("/my/$characterName/action/bank/withdraw/item", items).data
+        afterWithdrawItems(characterName, items)
+        result
     }
 
     /**
      * Buy a bank expansion
      */
-    suspend fun buyExpansion(characterName: String): Character {
-        return post<ApiResponse<Character>>("/my/$characterName/action/bank/buy_expansion").data
+    suspend fun buyExpansion(characterName: String): BankExpansionData {
+        return post<ApiResponse<BankExpansionData>>("/my/$characterName/action/bank/buy_expansion").data
     }
 }
-

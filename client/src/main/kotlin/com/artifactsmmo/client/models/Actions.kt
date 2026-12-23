@@ -73,7 +73,9 @@ data class DeleteItemData(
 @Serializable
 data class RecycleRequest(
     val code: String,
-    val quantity: Int = 1
+    val quantity: Int = 1,
+    /** Enhanced recycling: costs the character gold for more recovered materials. */
+    val enhanced: Boolean = false,
 )
 
 @Serializable
@@ -99,12 +101,42 @@ data class GECancelOrderRequest(
     val id: String
 )
 
+/** One unclaimed pending item (`GET /my/pending_items`): GE buy-order fills, achievements, events... */
+@Serializable
+data class PendingItem(
+    val id: String,
+    val account: String = "",
+    val source: String = "",
+    @SerialName("source_id") val sourceId: String? = null,
+    val description: String = "",
+    val gold: Int = 0,
+    val items: List<SimpleItem> = emptyList(),
+    @SerialName("created_at") val createdAt: String? = null,
+)
+
+@Serializable
+data class ClaimPendingItemData(
+    val cooldown: Cooldown,
+    val item: PendingItem,
+    val character: Character,
+)
+
 @Serializable
 data class Bank(
     val slots: Int,
     val expansions: Int,
     @SerialName("next_expansion_cost") val nextExpansionCost: Int,
     val gold: Int
+)
+
+@Serializable
+data class BankExpansionPrice(val price: Int)
+
+@Serializable
+data class BankExpansionData(
+    val cooldown: Cooldown,
+    val transaction: BankExpansionPrice,
+    val character: Character,
 )
 
 @Serializable
@@ -130,7 +162,11 @@ data class GoldInfo(
 @Serializable
 data class GrandExchangeOrder(
     val id: String,
-    val seller: String,
+    /** Older API name for [account]. */
+    val seller: String = "",
+    val account: String? = null,
+    /** "sell" or "buy". */
+    val type: String = "sell",
     val code: String,
     val quantity: Int,
     val price: Int,
@@ -161,7 +197,8 @@ data class GEOrderCreated(
     val quantity: Int,
     val price: Int,
     @SerialName("total_price") val totalPrice: Int,
-    val tax: Int
+    /** Dropped from the API in v8; kept for older payloads. */
+    val tax: Int = 0
 )
 
 @Serializable
@@ -177,6 +214,29 @@ data class Task(
     val type: String,
     val total: Int,
     val rewards: Rewards
+)
+
+/** One entry of `GET /tasks/list`: a task the Task Master can hand out. */
+@Serializable
+data class TaskDefinition(
+    val code: String,
+    val level: Int,
+    val type: String,
+    val skill: String? = null,
+    @SerialName("min_quantity") val minQuantity: Int = 0,
+    @SerialName("max_quantity") val maxQuantity: Int = 0,
+)
+
+/** One completed Grand Exchange sale (`GET /grandexchange/history/{code}`). */
+@Serializable
+data class GEHistoryEntry(
+    @SerialName("order_id") val orderId: String = "",
+    val seller: String = "",
+    val buyer: String = "",
+    val code: String,
+    val quantity: Int,
+    val price: Int,
+    @SerialName("sold_at") val soldAt: String = "",
 )
 
 @Serializable

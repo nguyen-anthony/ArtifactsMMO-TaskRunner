@@ -1,13 +1,15 @@
 package com.artifactsmmo.client.services
 
+import com.artifactsmmo.client.ApiTransport
 import com.artifactsmmo.client.BaseApiService
 import com.artifactsmmo.client.models.*
 import io.ktor.client.*
+import io.ktor.client.request.parameter
 
 /**
  * Service for NPC trading operations
  */
-class NPCService(client: HttpClient) : BaseApiService(client) {
+class NPCService(transport: ApiTransport) : BaseApiService(transport) {
 
     /**
      * Buy an item from an NPC
@@ -29,7 +31,15 @@ class NPCService(client: HttpClient) : BaseApiService(client) {
 /**
  * Service for task-related operations
  */
-class TaskService(client: HttpClient) : BaseApiService(client) {
+class TaskService(transport: ApiTransport) : BaseApiService(transport) {
+
+    /** Every task the Task Master can hand out (`GET /tasks/list`). */
+    suspend fun getTasksList(page: Int = 1, size: Int = 100): DataPage<TaskDefinition> {
+        return get<DataPage<TaskDefinition>>("/tasks/list") {
+            parameter("page", page)
+            parameter("size", size)
+        }
+    }
 
     /**
      * Accept a new task
