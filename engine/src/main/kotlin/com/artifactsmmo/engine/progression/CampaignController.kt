@@ -167,7 +167,7 @@ class CampaignController(
         if (next.helpers.isNotEmpty()) {
             val c = snapshot.characters.single { it.name == next.character }
             val progress = requireNotNull(plan.goals.single { it.id == next.goalId }.progress)
-            val bill = CampaignMaterials.plan(next, progress, next.training?.let { c.levels[it.skill] }, c.inventory, bank)
+            val bill = CampaignMaterials.plan(next, progress, next.training?.let { c.levels[it.skill] }, c.inventory, bank, c.levels)
             require(next.helpers.all { it.quantity == bill.shortages[it.itemCode] }) {
                 "Frozen helper quotas no longer match current missing inputs; review instead of producing redundant material"
             }
@@ -278,9 +278,20 @@ class CampaignController(
         val helperTargets = request.helpers.map { it.itemCode }.toSet()
         require(target !in helperTargets && request.trainingRecipeCode !in helperTargets) { "Helpers supply inputs, not the root achievement or training action" }
         val root = items[target]?.campaignRecipe()
+        // Levels each skill is approved to reach, in order: prerequisite stages, then root training.
+        val levels = character.levels.toMutableMap()
+        val stageLevels = mutableListOf<Map<String, Int>>()
+        val stages = CampaignLadders.validate(request.stages, snapshot, config, character, levels)
+        require(stages.none { it.kind == "craft" && (it.code == target || it.code in helperTargets) }) {
+            "Stages train skills; the achievement and helper outputs are separate actions"
+        }
+        run {
+            val replay = character.levels.toMutableMap()
+            stages.forEach { stageLevels += replay.toMap(); replay[it.skill] = it.targetLevel }
+        }
         val training = request.trainingRecipeCode?.takeIf { it.isNotBlank() }?.let { code ->
             require(goal.type == "crafting" && root != null) { "Training requires a crafting objective" }
-            val current = requireNotNull(character.levels[root.skill]) { "Unknown specialist level" }
+            val current = requireNotNull(levels[root.skill]) { "Unknown specialist level" }
             require(root.level > current && root.level - current <= 10) { "Approve only the next bounded unlock (at most ten levels); choose a nearer objective" }
             require(request.maxTrainingCrafts in 1..100 && request.maxTrainingCrafts <= request.maxActions) { "Training craft cap must be 1..100 and within the action budget" }
             val item = requireNotNull(items[code]) { "Unknown training recipe" }
@@ -291,7 +302,21 @@ class CampaignController(
             CampaignTraining(code, root.skill, current, root.level, request.maxTrainingCrafts)
         }
         require(training != null || request.maxTrainingCrafts == 0) { "Select a training recipe for the training budget" }
-        fun validateItem(code: String, path: Set<String>) {
+        require(stages.size + (if (training != null) 1 else 0) <= CampaignLadders.MAX_STAGES) {
+            "At most ${CampaignLadders.MAX_STAGES} training stages per slice, including root training"
+        }
+        require(training == null || stages.count { it.skill == training.skill } < CampaignLadders.MAX_PER_SKILL) {
+            "At most ${CampaignLadders.MAX_PER_SKILL} training recipes per skill, including root training"
+        }
+        require(stages.sumOf { it.maxAttempts } + request.maxTrainingCrafts <= request.maxActions) {
+            "Stage and training caps must fit within the slice action budget"
+        }
+        val trainingLevels = levels.toMap()
+        training?.let { levels[it.skill] = it.targetLevel }
+        // Highest level each skill must reach; stage targets beyond it are gratuitous leveling.
+        val needed = mutableMapOf<String, Int>()
+        fun needs(skill: String, level: Int) { needed[skill] = maxOf(needed[skill] ?: 0, level) }
+        fun validateItem(code: String, path: Set<String>, at: Map<String, Int> = levels) {
             require(code !in path && path.size < 12) { "Recipe cycle/depth limit" }
             allowedItems += code
             val item = requireNotNull(items[code]) { "Missing item definition for $code" }
@@ -300,24 +325,43 @@ class CampaignController(
             val craft = item.craft
             if (craft != null && craft.items.isNotEmpty()) {
                 val skill = requireNotNull(craft.skill)
-                require((character.levels[skill] ?: 0) >= (craft.level ?: 1) ||
-                    (code == target && training?.skill == skill && training.targetLevel == craft.level)) {
-                    "$skill unlock needed for $code; explicitly approve a bounded root-skill training recipe (intermediate/gathering skill training is not supported)"
+                needs(skill, craft.level ?: 1)
+                require((at[skill] ?: 0) >= (craft.level ?: 1)) {
+                    "$skill ${craft.level} needed for $code; add a bounded prerequisite stage that reaches it"
                 }
                 require(character.allowedTypes?.contains("craft") != false) { "Character disallows crafting" }
                 if (skill in setOf("weaponcrafting", "gearcrafting", "jewelrycrafting"))
                     require(character.name == config.equipmentCrafter) { "Equipment crafts belong to the configured specialist" }
-                craft.items.forEach { validateItem(it.code, path + code) }
+                craft.items.forEach { validateItem(it.code, path + code, at) }
             } else {
-                val sources = snapshot.resources.filter { r -> r.drops.any { it.code == code } &&
-                    snapshot.events.none { it.content.code == r.code } && (character.levels[r.skill] ?: 0) >= r.level }
+                val dropping = snapshot.resources.filter { r -> r.drops.any { it.code == code } && snapshot.events.none { it.content.code == r.code } }
+                val sources = dropping.filter { r -> (at[r.skill] ?: 0) >= r.level }
                 val owned = (snapshot.availableBank[code] ?: 0) + (character.inventory[code] ?: 0)
-                require(sources.isNotEmpty() || owned > 0) { "No ordinary gathering source or owned stock for $code; combat/NPC/GE sourcing is disabled" }
+                if (sources.isEmpty()) dropping.minByOrNull { it.level }?.let { needs(it.skill, it.level) }
+                require(sources.isNotEmpty() || (owned > 0 && goal.type != "gathering")) {
+                    "No ordinary gathering source or owned stock for $code; add a gathering stage (combat/NPC/GE sourcing is disabled)"
+                }
                 allowedResources += sources.map { it.code }
             }
         }
         validateItem(target, emptySet())
-        training?.let { validateItem(it.recipeCode, emptySet()) }
+        training?.let { needs(it.skill, it.targetLevel); validateItem(it.recipeCode, emptySet(), trainingLevels) }
+        stages.forEachIndexed { i, stage ->
+            val at = stageLevels[i]
+            needs(stage.skill, CampaignLadders.requiredLevel(stage, snapshot))
+            if (stage.kind == "craft") validateItem(stage.code, emptySet(), at)
+            else snapshot.resources.single { it.code == stage.code }.let { node ->
+                allowedResources += node.code
+                allowedItems += node.drops.map { it.code }
+            }
+        }
+        stages.forEachIndexed { i, stage ->
+            // Stages may unlock what later stages need, the objective, or the root training recipe.
+            val later = stages.drop(i + 1).filter { it.skill == stage.skill }.map { CampaignLadders.requiredLevel(it, snapshot) }
+            val need = maxOf(needed[stage.skill] ?: 0, later.maxOrNull() ?: 0)
+            require(need > stage.baselineLevel) { "Stage ${i + 1} (${stage.skill}) unlocks nothing this slice needs; remove it" }
+            require(stage.targetLevel <= need) { "Stage ${i + 1}: ${stage.skill} target ${stage.targetLevel} exceeds the needed level $need" }
+        }
         val helpers = CampaignHelperPlanning.validate(request.helpers, snapshot, config, character.name, allowedItems, request.maxActions)
         val work = ProgressionWorkContext(snapshot)
         val crewItems = allowedItems + helpers.flatMap { it.allowedItems }
@@ -334,10 +378,11 @@ class CampaignController(
             character.name, request.maxActions, allowedItems, allowedResources, clock(), clock() + 6 * 60 * 60_000L,
             rootYield = (items[target]?.craft?.quantity ?: 1).coerceAtLeast(1), training = training,
             recipes = crewItems.mapNotNull { code -> items[code]?.campaignRecipe()?.let { code to it } }.toMap(),
-            helpers = helpers, phase = if (helpers.isEmpty()) CampaignPhase.SOURCING else CampaignPhase.WAITING_HELPERS)
+            helpers = helpers, phase = if (helpers.isEmpty()) CampaignPhase.SOURCING else CampaignPhase.WAITING_HELPERS,
+            stages = stages)
         val floors = com.artifactsmmo.core.task.ThresholdPlanner.reserves(configs.thresholds(), configs.thresholdSettings())
         val bank = snapshot.availableBank.mapValues { (code, n) -> (n - (floors[code] ?: 0)).coerceAtLeast(0) }
-        val bill = CampaignMaterials.plan(run, progress, training?.baselineLevel, character.inventory, bank)
+        val bill = CampaignMaterials.plan(run, progress, training?.baselineLevel, character.inventory, bank, character.levels)
         require(bill.shortages.keys.all { code -> code in helperTargets || snapshot.resources.any { r -> r.code in allowedResources && r.drops.any { it.code == code } } }) {
             "Approved batch needs more non-gatherable stock; purchasing and combat fallback are disabled"
         }
@@ -522,8 +567,17 @@ class CampaignController(
                     else -> t.noXpObservations
                 })
         }
+        val stages = old.stages.map { st ->
+            val reading = observation?.skillReadings?.get(st.skill) ?: return@map st
+            val changed = reading.level != st.lastLevel || reading.xp != st.lastXp
+            st.copy(lastLevel = reading.level, lastXp = reading.xp, pending = false, noXpObservations = when {
+                st.pending && !changed -> st.noXpObservations + 1
+                changed -> 0
+                else -> st.noXpObservations
+            })
+        }
         val run = old.copy(lastProgress = progress, lastObservation = signature, pendingAction = false, reservedItems = emptyMap(),
-            training = training, phase = observation?.phase ?: old.phase,
+            training = training, phase = observation?.phase ?: old.phase, stages = stages,
             materialCommitments = observation?.bill?.commitments ?: old.materialCommitments,
             materialShortages = observation?.bill?.shortages ?: old.materialShortages,
             noProgressObservations = if (unchanged) old.noProgressObservations + 1 else 0)
@@ -532,15 +586,19 @@ class CampaignController(
         run
     }
 
-    suspend fun debit(id: String, task: QueuedTask, reserved: Map<String, Int>, rootCraft: Boolean = false, trainingCraft: Boolean = false): Boolean = mutex.withLock {
+    suspend fun debit(id: String, task: QueuedTask, reserved: Map<String, Int>, rootCraft: Boolean = false, trainingCraft: Boolean = false,
+                      stageId: String? = null): Boolean = mutex.withLock {
         val state = configs.campaignExecution()
         val run = requireNotNull(state.runs.find { it.id == id })
         if (run.status != CampaignStatus.RUNNING || !campaignEnabled(state, run) || !owned(task, run) || !configs.progression().enabled ||
             run.actionAttempts >= run.maxActions || !campaignBudgetAvailable(state, run) || clock() >= run.expiresAtMillis) return@withLock false
         if (rootCraft && run.rootCraftAttempts >= rootCraftLimit(run)) return@withLock false
         if (trainingCraft && run.training?.let { it.craftAttempts < it.maxCrafts && it.noXpObservations < 3 } != true) return@withLock false
+        if (stageId != null && run.stages.singleOrNull { it.id == stageId }?.let { it.attempts < it.maxAttempts && it.noXpObservations < 3 } != true)
+            return@withLock false
         save(state, run.copy(actionAttempts = run.actionAttempts + 1, pendingAction = true, reservedItems = reserved,
             training = run.training?.let { if (trainingCraft) it.copy(craftAttempts = it.craftAttempts + 1, pendingCraft = true) else it },
+            stages = run.stages.map { if (it.id == stageId) it.copy(attempts = it.attempts + 1, pending = true) else it },
             rootCraftAttempts = run.rootCraftAttempts + if (rootCraft) 1 else 0,
             message = "Action attempt ${run.actionAttempts + 1}/${run.maxActions} authorized; results must be reconciled."))
         true
@@ -608,7 +666,7 @@ class CampaignController(
                 if (a.isCompleted) o.total else requireNotNull(o.progress)
             }
         }
-        val parentBill = if (run.recipes.isNotEmpty()) CampaignMaterials.plan(run, objective, run.training?.let { parent.levels[it.skill] }, parent.inventory, pool) else null
+        val parentBill = if (run.recipes.isNotEmpty()) CampaignMaterials.plan(run, objective, run.training?.let { parent.levels[it.skill] }, parent.inventory, pool, parent.levels) else null
         val parentClaims = clamp(parentBill?.commitments ?: run.materialCommitments)
         val clamped = run.copy(materialCommitments = parentClaims, materialShortages = parentBill?.shortages ?: run.materialShortages,
             helpers = run.helpers.map { h ->

@@ -216,6 +216,12 @@
           <td><strong>{label(g.status)}</strong><br />{g.detail}
             {#if g.blockers.length}<p class="muted">{g.blockers.map(label).join(', ')}</p>{/if}
             {#if g.existingTaskIds.length}<p>Related tasks: {g.existingTaskIds.map((id) => `#${id}`).join(', ')}</p>{/if}
+            {#if g.ladder}
+              <details><summary>Prerequisite ladder · {g.ladder.character} · {g.ladder.stages.length} stage(s){g.ladder.complete ? '' : ' · needs more than one slice'}</summary>
+                <ol>{#each g.ladder.stages as s}<li>{s.kind === 'gather' ? 'Gather' : 'Craft'} <strong>{s.code}</strong> · {s.skill} {s.fromLevel} → {s.targetLevel} · up to {s.maxAttempts} attempts (estimate)</li>{/each}</ol>
+                {#each g.ladder.notes as note}<p class="muted">{note}</p>{/each}
+              </details>
+            {/if}
             {#if g.materials.length || g.dependencies.length}
               <details><summary>Dependencies and bounded material bill</summary>
                 {#if g.materials.length}<p class="muted">Bill recipient: {g.materialCharacter ?? 'no qualified crafter selected'}. Only this character's inventory is included.</p><ProgressionMaterials materials={g.materials} />{/if}

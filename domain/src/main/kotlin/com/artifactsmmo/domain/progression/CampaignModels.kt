@@ -17,6 +17,32 @@ data class CampaignStartRequest(
     val trainingRecipeCode: String? = null,
     val maxTrainingCrafts: Int = 0,
     val helpers: List<CampaignHelperRequest> = emptyList(),
+    /** Ordered prerequisite ladder run by [character] before any root training/achievement action. */
+    val stages: List<CampaignStageRequest> = emptyList(),
+)
+
+/** kind: "craft" (code = recipe item) or "gather" (code = resource). */
+@Serializable
+data class CampaignStageRequest(val kind: String, val code: String, val targetLevel: Int, val maxAttempts: Int)
+
+/**
+ * Frozen prerequisite stage. Done only when the official skill level reaches [targetLevel];
+ * attempts are debited write-ahead and never refunded.
+ */
+@Serializable
+data class CampaignStage(
+    val id: String,
+    val kind: String,
+    val code: String,
+    val skill: String,
+    val baselineLevel: Int,
+    val targetLevel: Int,
+    val maxAttempts: Int,
+    val attempts: Int = 0,
+    val lastLevel: Int? = null,
+    val lastXp: Int? = null,
+    val pending: Boolean = false,
+    val noXpObservations: Int = 0,
 )
 
 @Serializable
@@ -63,7 +89,7 @@ data class CampaignTraining(
 )
 
 @Serializable
-enum class CampaignPhase { WAITING_HELPERS, SOURCING, TRAINING, OBJECTIVE, VERIFYING }
+enum class CampaignPhase { WAITING_HELPERS, PREREQUISITES, SOURCING, TRAINING, OBJECTIVE, VERIFYING }
 
 /** Frozen recipe contract; changes require a new approval even within a game patch. */
 @Serializable
@@ -107,6 +133,7 @@ data class CampaignRun(
     val materialShortages: Map<String, Int> = emptyMap(),
     val helpers: List<CampaignHelper> = emptyList(),
     val campaignId: String? = null,
+    val stages: List<CampaignStage> = emptyList(),
 )
 
 @Serializable

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api } from '../lib/api'
-  import type { CampaignExecutionState, CampaignHelperRequest, CampaignStartRequest, ProgressionState } from '../lib/types'
+  import type { CampaignExecutionState, CampaignHelperRequest, CampaignRun, CampaignStage, CampaignStageRequest, CampaignStartRequest, ProgressionState } from '../lib/types'
   let { preview }: { preview: ProgressionState | null } = $props()
   let execution = $state<CampaignExecutionState | null>(null)
   let goalId = $state('')
@@ -16,6 +16,10 @@
   let error = $state('')
   let slices = $state<CampaignStartRequest[]>([])
   let campaignBudget = $state(200)
+  let stages = $state<CampaignStageRequest[]>([])
+  const selectedGoal = $derived((preview?.plan?.goals ?? []).find((g) => g.id === goalId))
+  const ladder = $derived(selectedGoal?.ladder ?? null)
+  const stageCaps = $derived(stages.reduce((n, s) => n + Number(s.maxAttempts), 0) + (train ? Number(trainingBudget) : 0))
   const activeCampaign = $derived(execution?.campaigns?.find((c) => c.status === 'RUNNING' || c.status === 'PAUSED'))
   const choices = $derived((preview?.plan?.goals ?? []).filter((g) => ['gathering', 'crafting'].includes(g.type)
     && (g.remaining ?? 0) > 0 && !g.existingTaskIds.length))
@@ -29,11 +33,24 @@
     try { execution = await api.campaignExecution(); error = '' } catch (e: any) { error = e.message }
   }
   refresh()
+  const stageRequests = () => stages.map((s) => ({ ...s, targetLevel: Number(s.targetLevel), maxAttempts: Number(s.maxAttempts) }))
+  function useSuggestedLadder() {
+    if (!ladder) return
+    character = ladder.character
+    stages = ladder.stages.map(({ kind, code, targetLevel, maxAttempts }) => ({ kind, code, targetLevel, maxAttempts }))
+    acknowledge = false
+  }
+  function stageState(run: CampaignRun, s: CampaignStage): string {
+    const level = s.lastLevel
+    if (level != null && level >= s.targetLevel) return s.attempts === 0 ? 'skipped — already satisfied' : 'done'
+    const first = (run.stages ?? []).find((x) => x.lastLevel == null || x.lastLevel < x.targetLevel)
+    return first?.id === s.id && run.phase === 'PREREQUISITES' ? 'active' : 'waiting'
+  }
   function selection(): CampaignStartRequest {
     return { goalId, character, previewCapturedAtMillis: preview?.plan?.computedAtMillis ?? 0,
       progressUnits: Number(units), maxActions: Number(budget), acknowledgeExecution: true,
       trainingRecipeCode: train ? trainingRecipe : null, maxTrainingCrafts: train ? Number(trainingBudget) : 0,
-      helpers: helpers.map((h) => ({ ...h, quantity: Number(h.quantity), maxActions: Number(h.maxActions) })) }
+      helpers: helpers.map((h) => ({ ...h, quantity: Number(h.quantity), maxActions: Number(h.maxActions) })), stages: stageRequests() }
   }
   function addSlice() {
     slices = [...slices, selection()]
@@ -58,7 +75,7 @@
       execution = await api.approveCampaign({ goalId, character, previewCapturedAtMillis: preview.plan.computedAtMillis,
         progressUnits: Number(units), maxActions: Number(budget), acknowledgeExecution: acknowledge,
         trainingRecipeCode: train ? trainingRecipe : null, maxTrainingCrafts: train ? Number(trainingBudget) : 0,
-        helpers: helpers.map((h) => ({ ...h, quantity: Number(h.quantity), maxActions: Number(h.maxActions) })) })
+        helpers: helpers.map((h) => ({ ...h, quantity: Number(h.quantity), maxActions: Number(h.maxActions) })), stages: stageRequests() })
       acknowledge = false
     } catch (e: any) { error = e.message } finally { busy = false }
   }
@@ -86,6 +103,30 @@
       <label>Progress units (1–25)<input type="number" min="1" max="25" bind:value={units} /></label>
       <label>All action attempts (1–200)<input type="number" min="1" max="200" bind:value={budget} /></label>
     </div>
+    <h4>Prerequisite ladder · {character || 'selected character'}</h4>
+    {#if ladder}
+      <p>Preview suggests {ladder.stages.length} stage(s) for <strong>{ladder.character}</strong>:</p>
+      <ol>
+        {#each ladder.stages as s}<li>{s.kind === 'gather' ? 'Gather' : 'Craft'} <strong>{s.code}</strong> · {s.skill} {s.fromLevel} → {s.targetLevel} · up to {s.maxAttempts} attempts (estimate)</li>{/each}
+      </ol>
+      {#each ladder.notes as note}<p class="muted">{note}</p>{/each}
+      {#if !ladder.complete}<p class="bad">This chain does not fit one slice as suggested; approve a partial ladder or adjust it.</p>{/if}
+      <button disabled={busy} onclick={useSuggestedLadder}>Use suggested ladder (editable)</button>
+    {:else if goalId}
+      <p class="muted">No prerequisite training needed for this goal in the current preview.</p>
+    {/if}
+    {#each stages as s, i}
+      <div class="row">
+        <strong>{i + 1}.</strong>
+        <label>Kind<select bind:value={s.kind}><option value="gather">Gather resource</option><option value="craft">Craft recipe</option></select></label>
+        <label>{s.kind === 'gather' ? 'Resource code' : 'Recipe code'}<input bind:value={s.code} /></label>
+        <label>Target level<input type="number" min="1" bind:value={s.targetLevel} /></label>
+        <label>Attempt cap (1–100)<input type="number" min="1" max="100" bind:value={s.maxAttempts} /></label>
+        <button onclick={() => { stages = stages.filter((_, n) => n !== i); acknowledge = false }}>Remove stage</button>
+      </div>
+    {/each}
+    <button disabled={busy || stages.length >= 4} onclick={() => stages = [...stages, { kind: 'craft', code: '', targetLevel: 1, maxAttempts: 25 }]}>Add stage</button>
+    <p class="muted">Stages run in order on {character || 'the selected character'} before root training and the achievement action: at most 4 stages (including root training), 3 per skill, each up to 10 levels and only within its recipe/resource XP window. A stage is finished when the official level reaches its target; stages already satisfied are skipped. Each attempt also consumes the overall action budget (stage + training caps: {stageCaps}/{budget}). Exhausting a cap, three attempts without XP, or a changed recipe stops the slice — it never switches recipes or characters on its own.</p>
     <label><input type="checkbox" bind:checked={train} /> Also authorize bounded specialist training to unlock this objective recipe</label>
     {#if train}
       <div class="row">
@@ -95,7 +136,7 @@
         </label>
         <label>Training craft attempts (1–100)<input type="number" min="1" max="100" bind:value={trainingBudget} /></label>
       </div>
-      <p class="muted">One already-unlocked recipe, in the objective's skill, up to ten levels toward its unlock. The equipment crafter role is enforced. Training crafts consume both this cap and the overall action budget. XP/levels are re-read after each action; estimates never authorize extra crafts. Intermediate and gathering skill training are not included.</p>
+      <p class="muted">One already-unlocked recipe, in the objective's skill, up to ten levels toward its unlock. The equipment crafter role is enforced. Training crafts consume both this cap and the overall action budget. XP/levels are re-read after each action; estimates never authorize extra crafts. Use prerequisite stages above for intermediate, gathering or multi-recipe training.</p>
     {/if}
     <h4>Optional material helpers · crafting objectives only</h4>
     <p class="muted">Each helper must be a different character supplying a different missing input. Quotas must match the bounded missing input bill (1–100 units). Helpers can gather or perform already-unlocked non-equipment crafts, including cooking/alchemy; no helper training or helper-to-helper chains. The specialist waits for all confirmed deliveries, then rechecks actual stock.</p>
@@ -111,7 +152,7 @@
     <button disabled={helpers.length >= 2 || busy} onclick={() => helpers = [...helpers, { character: '', itemCode: '', quantity: 1, maxActions: 50 }]}>Add explicitly approved helper</button>
     <p class="muted">All helper moves, production and bank transfers consume the same overall action budget, not an additional allowance. Approval stays paused until every task link is saved. Inspect each helper and quota before Resume. Failure stops the slice; no automatic replacement or spending fallback.</p>
     <p class="muted">Refresh and review a preview less than two minutes old before approving. Moves and transfers also consume the action budget. Each craft produces its recipe yield, which may exceed the remaining slice units. Approval expires after six hours. Three consecutive attempts without observable progress stop the slice.</p>
-    <label><input type="checkbox" bind:checked={acknowledge} /> I reviewed this goal, specialist, training and any helper quotas, and authorize creating these paused, bounded tasks. I understand Resume will perform game actions on every listed character.</label>
+    <label><input type="checkbox" bind:checked={acknowledge} /> I reviewed this goal, specialist, prerequisite stages, training and any helper quotas, and authorize creating these paused, bounded tasks. I understand Resume will perform game actions on every listed character.</label>
     <p><button disabled={busy || !acknowledge || !goalId || !character || (train && !trainingRecipe) || !preview?.config.enabled || preview.stale} onclick={approve}>Approve paused slice</button></p>
     <h4>Finite multi-goal campaign · 2–5 reviewed slices</h4>
     <p class="muted">Use the fields above for each objective, then add it here. One slice per goal; no replacement batches. The scheduler ranks unlocked work and fresh available materials, leaving related manual work alone. Helpers, training, moves and transfers all consume the single campaign cap. Any slice failure stops the whole campaign. No new goals, characters, recipes or spending authority are added.</p>
@@ -120,6 +161,7 @@
       <article>
         <strong>{s.character} · {choices.find((g) => g.id === s.goalId)?.target ?? s.goalId}</strong>
         <p>{s.progressUnits} progress units · cap {s.maxActions} actions · training {s.trainingRecipeCode ?? 'none'} ({s.maxTrainingCrafts} crafts)</p>
+        {#each s.stages ?? [] as st, n}<p>Stage {n + 1}: {st.kind} {st.code} → level {st.targetLevel} · cap {st.maxAttempts}</p>{/each}
         {#each s.helpers ?? [] as h}<p>{h.character}: deliver {h.quantity} {h.itemCode} · cap {h.maxActions}</p>{/each}
         <p class="muted">Reviewed snapshot: {date(s.previewCapturedAtMillis)}. Must still be less than two minutes old at approval; remove and re-add after refreshing.</p>
         <button onclick={() => { slices = slices.filter((_, n) => n !== i); acknowledge = false }}>Remove selection</button>
@@ -147,6 +189,13 @@
       <p>{run.message}</p>
       <p class="muted">Official progress last read: {run.lastProgress ?? run.baselineProgress} → slice target {run.targetProgress}. Attempts {run.actionAttempts}/{run.maxActions} · task {run.taskId ? `#${run.taskId}` : run.campaignId ? 'not started — frozen campaign intent' : 'not linked (stop and reapprove)'} · expires {date(run.expiresAtMillis)}</p>
       <p>Stage: {(run.phase ?? 'SOURCING').toLowerCase()}</p>
+      {#if run.stages?.length}
+        <ol>
+          {#each run.stages as s (s.id)}
+            <li><strong>{stageState(run, s)}</strong> · {s.kind} {s.code} · {s.skill} {s.baselineLevel} → {s.targetLevel} · official level {s.lastLevel ?? 'not read'}, XP {s.lastXp ?? 'not read'} · attempts {s.attempts}/{s.maxAttempts}{s.noXpObservations ? ` · ${s.noXpObservations}/3 attempts without XP` : ''}</li>
+          {/each}
+        </ol>
+      {/if}
       {#if run.training}
         <p>Approved training: <strong>{run.training.recipeCode}</strong> · {run.training.skill} {run.training.baselineLevel} → {run.training.targetLevel} · crafts {run.training.craftAttempts}/{run.training.maxCrafts}. Last official level {run.training.lastLevel ?? 'not read'}, XP {run.training.lastXp ?? 'not read'}.</p>
       {/if}

@@ -76,9 +76,17 @@ internal class ProgressionPlanDetails(
                 if (recipe != null && (crafter?.levels?.get(recipe.skill) ?: 0) < (recipe.level ?: 1)) ProgressionBlocker.SKILL else null,
                 if (materials.any { it.shortage > 0 }) ProgressionBlocker.MATERIALS else null,
             )
+            val trainee = crafter ?: if (goal.type == "gathering" && target != null) s.resources
+                .filter { r -> r.drops.any { it.code == target } }.minByOrNull { it.level }?.let { node ->
+                    workers.filter { it.allowedTypes?.contains("gather") != false }.maxWithOrNull(
+                        compareBy<ProgressionCharacter> { it.levels[node.skill] ?: 0 }.thenBy { it.name })
+                } else null
+            val ladder = if (target != null && goal.status != GoalStatus.WAITING_WORK && (goal.remaining ?: 0) > 0 &&
+                goal.type in setOf("crafting", "gathering") && trainee != null)
+                CampaignLadders.suggest(s, config, goal.type, target, trainee) else null
             goal.copy(materials = materials, dependencies = dependencies, blockers = blockers.distinct(),
                 status = if (linked.isNotEmpty() && linked.all { it.status == GoalStatus.BLOCKED }) GoalStatus.BLOCKED else goal.status,
-                materialCharacter = crafter?.name,
+                materialCharacter = crafter?.name, ladder = ladder,
                 existingTaskIds = (goal.existingTaskIds + linked.flatMap { it.existingTaskIds }).distinct())
         }
         return plan.copy(goals = goals, recommendations = recommendations, offerings = offeringPreviews(goals),
