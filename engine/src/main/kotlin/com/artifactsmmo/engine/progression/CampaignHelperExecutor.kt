@@ -10,6 +10,7 @@ data class CampaignHelperInspection(
     val action: CampaignAction? = null, val blocker: String? = null,
     val bill: CampaignMaterialBill = CampaignMaterialBill(emptyMap(), emptyMap()),
     val bankStock: Map<String, Int> = emptyMap(),
+    val skillReadings: Map<String, SkillReading> = emptyMap(),
 )
 
 class CampaignHelperExecutor(private val controller: CampaignController, private val ops: CampaignOps) : TaskExecutor {
@@ -39,6 +40,7 @@ class CampaignHelperExecutor(private val controller: CampaignController, private
                 run.actionAttempts >= run.maxActions -> "Shared campaign action budget exhausted"
                 h.actionAttempts >= h.maxActions -> "Helper action budget exhausted"
                 h.noProgressObservations >= 3 -> "Three helper attempts made no observable progress"
+                h.stages.any { it.noXpObservations >= 3 } -> "Three supplier-stage attempts made no official skill XP; stopped for review"
                 observed.action == null -> "No safe helper action; review required"
                 else -> null
             }
@@ -50,7 +52,7 @@ class CampaignHelperExecutor(private val controller: CampaignController, private
             val attempt = controller.debitHelper(run.id, h.id, ctx.task, action, observed) ?: return StepOutcome.Continue(1_000)
             ctx.status("Helper ${h.itemCode}: ${action.kind}; shared budget ${run.actionAttempts + 1}/${run.maxActions}")
             ops.perform(run.forHelper(h), action)
-            if (action.kind == "deposit") controller.confirmDelivery(run.id, h.id, attempt)
+            if (action.kind == "deposit" && action.items.keys == setOf(h.itemCode)) controller.confirmDelivery(run.id, h.id, attempt)
             if (action.kind == "gather") ctx.state.gathers++
             if (action.kind == "craft") ctx.state.crafted++
             return StepOutcome.Continue(1_000)

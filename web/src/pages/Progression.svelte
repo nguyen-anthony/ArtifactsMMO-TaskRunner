@@ -219,6 +219,11 @@
             {#if g.ladder}
               <details><summary>Prerequisite ladder · {g.ladder.character} · {g.ladder.stages.length} stage(s){g.ladder.complete ? '' : ' · needs more than one slice'}</summary>
                 <ol>{#each g.ladder.stages as s}<li>{s.kind === 'gather' ? 'Gather' : 'Craft'} <strong>{s.code}</strong> · {s.skill} {s.fromLevel} → {s.targetLevel} · up to {s.maxAttempts} attempts (estimate)</li>{/each}</ol>
+                {#each g.ladder.suppliers ?? [] as sup}
+                  <p><strong>{sup.character}</strong> supplies {sup.quantity} {sup.itemCode} · {sup.reason}</p>
+                  <ol>{#each sup.stages as s}<li>{s.kind === 'gather' ? 'Gather' : 'Craft'} <strong>{s.code}</strong> · {s.skill} {s.fromLevel} → {s.targetLevel} · up to {s.maxAttempts} attempts (estimate)</li>{/each}</ol>
+                  <p class="muted">Qualified: {sup.candidates.map((c) => `${c.character} (${c.trainingLevels} levels${c.idle ? ', free' : ''})`).join(' · ')}</p>
+                {/each}
                 {#each g.ladder.notes as note}<p class="muted">{note}</p>{/each}
               </details>
             {/if}

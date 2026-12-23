@@ -77,6 +77,9 @@ class SafeCampaignOps(
             if (stage.attempts >= stage.maxAttempts) return result(blocker = "Stage $n (${stage.skill} → ${stage.targetLevel}) used all ${stage.maxAttempts} attempts before the official level; review instead of extending it")
             if (now < maxOf(stage.baselineLevel, stage.lastLevel ?: stage.baselineLevel)) return result(blocker = "Stage $n: ${stage.skill} level regressed; review approval")
         }
+        if (stage == null && run.helpers.any { it.status != com.artifactsmmo.domain.progression.CampaignHelperStatus.DELIVERED })
+            return CampaignInspection(progress, signature, phase = CampaignPhase.WAITING_HELPERS, skillLevel = level, skillXp = xp,
+                bankStock = s.bankItems, skillReadings = readings, waitingForHelpers = true)
         if (isTraining && training.craftAttempts >= training.maxCrafts) return result(blocker = "Training craft budget exhausted before the official unlock; review instead of extending it")
         if (stage == null && training != null && level!! < maxOf(training.baselineLevel, training.lastLevel ?: training.baselineLevel))
             return result(blocker = "Specialist level regressed; review approval")

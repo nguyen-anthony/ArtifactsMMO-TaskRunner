@@ -82,8 +82,10 @@ internal class ProgressionPlanDetails(
                         compareBy<ProgressionCharacter> { it.levels[node.skill] ?: 0 }.thenBy { it.name })
                 } else null
             val ladder = if (target != null && goal.status != GoalStatus.WAITING_WORK && (goal.remaining ?: 0) > 0 &&
-                goal.type in setOf("crafting", "gathering") && trainee != null)
-                CampaignLadders.suggest(s, config, goal.type, target, trainee) else null
+                goal.type in setOf("crafting", "gathering") && trainee != null) {
+                if (goal.type == "crafting") CampaignLadders.suggestShared(s, config, target, trainee, workers)
+                else CampaignLadders.suggest(s, config, goal.type, target, trainee)
+            } else null
             goal.copy(materials = materials, dependencies = dependencies, blockers = blockers.distinct(),
                 status = if (linked.isNotEmpty() && linked.all { it.status == GoalStatus.BLOCKED }) GoalStatus.BLOCKED else goal.status,
                 materialCharacter = crafter?.name, ladder = ladder,
