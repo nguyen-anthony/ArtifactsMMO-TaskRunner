@@ -19,12 +19,17 @@ data class CampaignAction(
     val layer: String = "overworld",
     val bankStock: Map<String, Int> = emptyMap(),
     val trainingCraft: Boolean = false,
+    /** Set when this primitive trains an approved prerequisite stage; debits that stage's cap. */
+    val stageId: String? = null,
 )
+
+data class SkillReading(val level: Int, val xp: Int)
 
 data class CampaignInspection(
     val progress: Int, val signature: String, val action: CampaignAction? = null, val blocker: String? = null,
     val phase: CampaignPhase = CampaignPhase.SOURCING, val skillLevel: Int? = null, val skillXp: Int? = null,
     val bill: CampaignMaterialBill? = null, val bankStock: Map<String, Int> = emptyMap(),
+    val skillReadings: Map<String, SkillReading> = emptyMap(),
 )
 
 interface CampaignOps {
@@ -56,6 +61,7 @@ class CampaignExecutor(private val controller: CampaignController, private val o
                 run.actionAttempts >= run.maxActions -> "Action budget exhausted; official goal not yet satisfied. Review before another slice."
                 run.noProgressObservations >= 3 -> "Three consecutive action attempts made no observable progress; stopped for review."
                 run.training?.noXpObservations?.let { it >= 3 } == true -> "Three training crafts made no official skill progress; stopped for review."
+                run.stages.any { it.noXpObservations >= 3 } -> "Three prerequisite-stage attempts made no official skill XP; stopped for review."
                 observed.action == null -> "No safe gathering/crafting step; stopped for review."
                 else -> null
             }
@@ -72,7 +78,7 @@ class CampaignExecutor(private val controller: CampaignController, private val o
             }
             val reserve = if (action.kind == "withdraw") action.items else emptyMap()
             // Write-ahead debit: an ambiguous response or process crash cannot restore this budget.
-            if (!controller.debit(id, ctx.task, reserve, rootCraft, action.trainingCraft)) return StepOutcome.Continue(5_000)
+            if (!controller.debit(id, ctx.task, reserve, rootCraft, action.trainingCraft, action.stageId)) return StepOutcome.Continue(5_000)
             ctx.status("Campaign: ${action.kind} ${action.code}; attempt ${run.actionAttempts + 1}/${run.maxActions}")
             ops.perform(run, action)
             if (action.kind == "gather") ctx.state.gathers++

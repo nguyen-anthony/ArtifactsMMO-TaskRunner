@@ -1,6 +1,6 @@
 # Achievement progression campaign
 
-## Implemented milestones: previews, bounded execution, training, helpers and finite multi-goal scheduling
+## Implemented milestones: previews, bounded execution, training, prerequisite ladders, helpers and finite multi-goal scheduling
 
 Branch: `feature/achievement-progression`, based on `redesign-queue-infrastructure`.
 
@@ -153,14 +153,13 @@ jobs. It is not a switch for autonomous seasonal completion.
 
 Execution restrictions:
 
-- Ordinary gathering and unconditional recipes only. By default all recipes must
-  already be unlocked. Separately approved training can raise the selected
-  specialist's root crafting skill to the objective recipe's unlock, using one
-  fixed, already-unlocked recipe, at most ten levels and 1–100 training craft
-  attempts. The training cap cannot exceed the overall action budget. Equipment
-  skills still require the configured equipment crafter. Other intermediate skills
-  and gathering levels must already qualify; dynamic helper selection, conditional items and
-  routes requiring transitions/potions are deferred.
+- Ordinary gathering and unconditional recipes only. Recipes and gathering sources
+  must be unlocked either now or by an approved **prerequisite stage** (below).
+  Separately approved root training can still raise the specialist's root crafting
+  skill with one fixed recipe, at most ten levels and 1–100 crafts. All stage and
+  training caps together cannot exceed the overall action budget. Equipment
+  skills still require the configured equipment crafter. Dynamic helper selection,
+  helper training, conditional items and routes requiring transitions/potions are deferred.
 - Only standard, unconditioned destinations reachable on foot are allowed.
   There is no teleport, transition, NPC/GE, gold transfer, gear upgrade/equip,
   combat, event, offering, recycling, deletion or bank expansion fallback.
@@ -219,6 +218,56 @@ between those writes, an orphan remains paused and cannot execute: stop it and
 approve again after reviewing fresh state. No automatic enqueue retry can create
 duplicate seasonal work. Normal task preemption/restart retains the same task/run
 identity; execution does not rely on the worker's approximate display counters.
+
+### Prerequisite skill and recipe ladders
+
+A slice can now approve an ordered **ladder** of up to four training stages for its
+selected character, run before root training and the achievement action. This covers
+gathering unlocks, intermediate crafting skills (for example mining for bars) and
+switching the specialist between two or three recipes as each stops giving XP.
+
+1. Refresh Progression. Each incomplete crafting/gathering goal that needs training
+   shows a **Prerequisite ladder** with the character, each stage's recipe or
+   resource, from/target levels and a conservative attempt-cap estimate. Deeper
+   prerequisites (gathering, intermediates) come first. Suggestions that exceed one
+   slice are flagged.
+2. In the execution form choose the goal, then **Use suggested ladder (editable)**.
+   Review/edit each stage's kind, code, target level and attempt cap, or add/remove
+   stages. Nothing is created until the usual acknowledged approval.
+3. Approval validates the whole chain against fresh account state, simulating only
+   the approved target levels: every stage's recipe/resource must be unlocked by the
+   current level or an earlier stage, stay inside its XP window to the target, move at
+   most ten levels, and unlock something this slice needs (the objective tree, a later
+   stage or root training). Targets above the needed level are rejected. Limits:
+   **4 stages including root training, 3 per skill, 1–100 attempts per stage**, all
+   caps within the slice's 1–200 action budget. Equipment-skill stages require the
+   configured equipment crafter. The achievement item and helper outputs cannot be stages.
+4. While running, the slice card shows each stage as done, skipped (already
+   satisfied), active or waiting, with official level/XP and attempts.
+
+Execution rules:
+
+- Before every action the official level for every stage skill is re-read; the first
+  stage whose target is not yet reached is active. Levels earned elsewhere skip stages
+  with no training actions. The recipe switch therefore happens exactly at the
+  observed unlock, never on an estimate.
+- Each stage attempt is debited write-ahead from both the stage cap and the shared
+  slice/campaign budget, and is never refunded after a lost response or restart.
+- Craft stages source inputs through the same restricted acquisition path (ordinary
+  gathering, unlocked crafts, bank withdrawals, walking routes). Their remaining inputs
+  join the bounded material bill and live claims; unknown levels are billed conservatively.
+  Gather stages walk to the approved resource; its drops become approved campaign
+  items for deposit only.
+- A stage stops the slice when its cap is exhausted, after three attempts with
+  unchanged official level/XP, when its recipe/resource changes or leaves its XP
+  window, or when the level regresses. The slice never extends a cap or switches to
+  an unapproved recipe, resource or character.
+- Gathering XP follows the game rule that a level-L resource gives XP up to skill level
+  L + 11 (for example level 1 → 12, level 10 → 21, level 20 → 31), the same window as
+  crafting. This is an approval/stop predicate, not a promise that a cap earns enough XP.
+- Stages run on the slice's own character. Helpers still never train; a different
+  character's prerequisites require that character's own slice.
+- Old approvals and clients default to no stages and gain no new authority.
 
 ### Approval-gated multi-goal scheduling
 
@@ -401,6 +450,7 @@ Sources: [live API](https://api.artifactsmmo.com/),
 - `ProgressionWorkContext.kt`: read-only queue interpretation and related-work links.
 - `ProgressionPlanDetails.kt`: bounded material bills, dependency chains and daily candidates.
 - `CampaignController.kt`: durable approval, task linkage, budgets, pause/resume/stop.
+- `CampaignLadders.kt`: prerequisite-stage validation, XP windows and editable ladder suggestions.
 - `CampaignScheduling.kt` / `CampaignScheduler.kt`: pure fixed-choice readiness ranking
   and engine-owned periodic handoff checks; no game-action dispatch in the scheduler.
 - `CampaignExecutor.kt` / `SafeCampaignOps.kt`: worker-integrated, single-action,
@@ -486,11 +536,11 @@ restart. Reopening rebuilds from game state rather than replaying stale proposal
 
 1. Review the refined dry run against the deployed account. Calibrate decisions
    and aggregate campaign demand where the review reveals gaps.
-2. Extend bounded specialist training to approved recipe ladders/multiple prerequisite
-   skills and validated conditional routes. Explicit material helpers and crew bills are
-   now persistent; fully transactional ownership for every legacy consumer remains future work.
+2. Extend ladders to validated conditional routes and per-character prerequisite
+   slices coordinated by the scheduler. Fully transactional ownership for every legacy
+   consumer remains future work.
 3. Extend the finite multi-goal scheduler only after acceptance: richer dependency
-   ranking and explicitly approved recipe ladders, without silently increasing authority.
+   ranking (stage progress is already counted), without silently increasing authority.
 4. Add useful gear/XP routes, cook/alchemist supply demand and approved shared spending.
 5. Add demand-aware active-event reconciliation, safe dynamic parties and raid quotas.
 6. Implement exact use/NPC cleanup and campaign-owned completion shutdown.
@@ -515,6 +565,10 @@ specialist training, serialized handoffs, restart checkpoints, fresh external-cr
 skips, consumed shared stock, concurrent durable budget debits, orphan enqueue
 interruption, bounded existing-work waits, authorization/API gates and whole-campaign
 pause/stop. No development test enables a live engine or performs real account actions.
+Ladder tests cover an uneven account (mining 10, jewelry 20) that gathers to unlock an
+intermediate bar, climbs two jewelry recipes and earns official credit over mocked
+HTTP, plus restart mid-ladder, lost stage responses, external level jumps, cap/no-XP
+stops and rejected invalid ladders.
 Docker-backed database integration tests and a deployed preview plus a separately
 selected tiny live slice remain required acceptance work; offline success is not
 account acceptance or authorization to deploy/execute.

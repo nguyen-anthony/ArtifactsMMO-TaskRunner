@@ -129,6 +129,27 @@ data class ProgressionGoal(
     val dependencies: List<ProgressionDependency> = emptyList(),
     val existingTaskIds: List<Long> = emptyList(),
     val materialCharacter: String? = null,
+    val ladder: ProgressionLadder? = null,
+)
+
+/** Suggested, editable prerequisite ladder. A preview only; approval re-validates everything. */
+@Serializable
+data class ProgressionLadder(
+    val character: String,
+    val stages: List<ProgressionLadderStage>,
+    /** False when the chain exceeds one slice's limits or lacks an eligible recipe/resource. */
+    val complete: Boolean,
+    val notes: List<String> = emptyList(),
+)
+
+@Serializable
+data class ProgressionLadderStage(
+    val kind: String,
+    val code: String,
+    val skill: String,
+    val fromLevel: Int,
+    val targetLevel: Int,
+    val maxAttempts: Int,
 )
 
 /** A proposal only: intentionally not a NewTask and never accepted by queue producers. */

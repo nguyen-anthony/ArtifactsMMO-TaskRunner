@@ -45,7 +45,7 @@ internal fun CampaignRun.forHelper(h: CampaignHelper): CampaignRun = copy(
     character = h.character, taskId = h.taskId, target = h.itemCode,
     objectiveType = if (recipes[h.itemCode] != null) "crafting" else "gathering",
     baselineProgress = 0, targetProgress = h.quantity, rootYield = recipes[h.itemCode]?.yield ?: 1,
-    rootCraftAttempts = h.craftAttempts, training = null, helpers = emptyList(),
+    rootCraftAttempts = h.craftAttempts, training = null, helpers = emptyList(), stages = emptyList(),
     allowedItems = h.allowedItems, allowedResources = h.allowedResources,
     recipes = recipes.filterKeys { it in h.allowedItems }, materialCommitments = h.materialCommitments,
 )

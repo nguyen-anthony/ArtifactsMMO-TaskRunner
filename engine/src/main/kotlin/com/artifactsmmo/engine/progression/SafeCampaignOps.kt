@@ -43,29 +43,42 @@ class SafeCampaignOps(
         val progress = if (achievement.isCompleted) objective.total else requireNotNull(objective.progress) { "Unknown official progress" }
         val char = helper.refreshCharacter(run.character)
         val training = run.training
-        val level = training?.let { requireNotNull(CharacterUtils.getSkillLevel(char, it.skill)) }
-        val xp = training?.let { requireNotNull(s.characters.single { c -> c.name == run.character }.xp[it.skill]) { "Unknown official skill XP" } }
-        require(xp == null || xp >= 0) { "Invalid skill XP" }
-        val isTraining = training != null && requireNotNull(level) < training.targetLevel
+        val officialXp = s.characters.single { c -> c.name == run.character }.xp
+        val readings = (run.stages.map { it.skill } + listOfNotNull(training?.skill)).distinct().associateWith { skill ->
+            SkillReading(requireNotNull(CharacterUtils.getSkillLevel(char, skill)) { "Unknown $skill level" },
+                requireNotNull(officialXp[skill]) { "Unknown official $skill XP" }.also { require(it >= 0) { "Invalid skill XP" } })
+        }
+        val level = training?.let { readings.getValue(it.skill).level }
+        val xp = training?.let { readings.getValue(it.skill).xp }
+        // Stages run in approved order; any already satisfied by official levels are skipped.
+        val stage = run.stages.firstOrNull { readings.getValue(it.skill).level < it.targetLevel }
+        val isTraining = stage == null && training != null && requireNotNull(level) < training.targetLevel
         val inventory = char.inventory.filter { it.quantity > 0 && it.code.isNotEmpty() }.associate { it.code to it.quantity }
         val signature = buildString {
             append(progress); append("@${char.x},${char.y},${char.layer}")
-            append("|skill:$level:$xp")
+            readings.toSortedMap().forEach { (skill, r) -> append("|$skill:${r.level}:${r.xp}") }
             run.allowedItems.sorted().forEach { append("|$it:${s.bankItems[it] ?: 0}:${inventory[it] ?: 0}") }
         }
         var bill: CampaignMaterialBill? = null
         fun result(action: CampaignAction? = null, blocker: String? = null) = CampaignInspection(progress, signature, action, blocker,
             phase = when {
                 progress >= run.targetProgress -> CampaignPhase.VERIFYING
+                stage != null -> CampaignPhase.PREREQUISITES
                 action?.kind == "craft" && action.trainingCraft -> CampaignPhase.TRAINING
                 action?.kind == "craft" && action.code == run.target -> CampaignPhase.OBJECTIVE
                 else -> CampaignPhase.SOURCING
-            }, skillLevel = level, skillXp = xp, bill = bill, bankStock = s.bankItems)
+            }, skillLevel = level, skillXp = xp, bill = bill, bankStock = s.bankItems, skillReadings = readings)
         if (progress >= run.targetProgress) return result()
         if (run.objectiveType == "crafting" && run.rootCraftAttempts >= CampaignController.rootCraftLimit(run))
             return result(blocker = "Approved root-craft attempts exhausted without confirmed official credit; reconcile before sourcing or crafting again")
+        if (stage != null) {
+            val now = readings.getValue(stage.skill).level
+            val n = run.stages.indexOf(stage) + 1
+            if (stage.attempts >= stage.maxAttempts) return result(blocker = "Stage $n (${stage.skill} → ${stage.targetLevel}) used all ${stage.maxAttempts} attempts before the official level; review instead of extending it")
+            if (now < maxOf(stage.baselineLevel, stage.lastLevel ?: stage.baselineLevel)) return result(blocker = "Stage $n: ${stage.skill} level regressed; review approval")
+        }
         if (isTraining && training.craftAttempts >= training.maxCrafts) return result(blocker = "Training craft budget exhausted before the official unlock; review instead of extending it")
-        if (training != null && level!! < maxOf(training.baselineLevel, training.lastLevel ?: training.baselineLevel))
+        if (stage == null && training != null && level!! < maxOf(training.baselineLevel, training.lastLevel ?: training.baselineLevel))
             return result(blocker = "Specialist level regressed; review approval")
         require(s.queueCoverageComplete) { "Queue coverage incomplete" }
         val crewTasks = run.helpers.mapNotNull { it.taskId }.toSet() + taskId
@@ -80,7 +93,7 @@ class SafeCampaignOps(
         run.recipes.forEach { (code, approved) ->
             require(items[code]?.campaignRecipe() == approved) { "Recipe $code changed; review approval" }
         }
-        if (run.recipes.isNotEmpty()) bill = CampaignMaterials.plan(run, progress, level, inventory, usableBank)
+        if (run.recipes.isNotEmpty()) bill = CampaignMaterials.plan(run, progress, level, inventory, usableBank, readings.mapValues { it.value.level })
         fun craftAllowed(item: Item): Boolean {
             val craft = item.craft ?: return false
             val skill = craft.skill ?: return false
@@ -99,8 +112,16 @@ class SafeCampaignOps(
             override suspend fun secondsPerKill(monsterCode: String): Double? = null
             override suspend fun owned(code: String) = stock(code)
         }
-        val craftTarget = if (isTraining) requireNotNull(training).recipeCode else run.target
-        val next: AcquireStep = if (run.objectiveType == "gathering") {
+        val stageCraft = stage?.takeIf { it.kind == "craft" }
+        val craftTarget = stageCraft?.code ?: if (isTraining) requireNotNull(training).recipeCode else run.target
+        val next: AcquireStep = if (stage != null && stage.kind == "gather") {
+            require(settings.allowedTypes?.contains("gather") != false) { "Character disallows gathering" }
+            val node = requireNotNull(s.resources.singleOrNull { it.code == stage.code && it.code in run.allowedResources }) { "Stage resource changed; review approval" }
+            require(node.skill == stage.skill && s.events.none { it.content.code == node.code }) { "Stage resource changed; review approval" }
+            val now = readings.getValue(stage.skill).level
+            if (!CampaignLadders.gatherXp(node.level, now)) return result(blocker = "Stage resource ${node.code} is outside its XP window at ${stage.skill} $now; review the ladder")
+            AcquireStep.Gather(node.code, node.skill, node.drops.first().code)
+        } else if (stageCraft == null && run.objectiveType == "gathering") {
             require(settings.allowedTypes?.contains("gather") != false) { "Character disallows gathering" }
             val resource = s.resources.filter { r -> r.code in run.allowedResources && r.drops.any { it.code == run.target } &&
                 s.events.none { it.content.code == r.code } &&
@@ -112,8 +133,10 @@ class SafeCampaignOps(
             val item = requireNotNull(items[craftTarget])
             require(craftAllowed(item)) { "Craft skill, role or item conditions changed" }
             if (isTraining) require(ProgressionPlanner.craftXp(item, requireNotNull(level)) > 0) { "Training recipe is outside its XP window" }
+            if (stageCraft != null && ProgressionPlanner.craftXp(item, readings.getValue(stageCraft.skill).level) <= 0)
+                return result(blocker = "Stage recipe ${item.code} is outside its XP window; review the ladder")
             val craft = requireNotNull(item.craft)
-            if (!isTraining) require((craft.quantity ?: 1).coerceAtLeast(1) == run.rootYield) { "Recipe yield changed; review approval" }
+            if (!isTraining && stageCraft == null) require((craft.quantity ?: 1).coerceAtLeast(1) == run.rootYield) { "Recipe yield changed; review approval" }
             var missing: AcquireStep? = null
             for (ingredient in craft.items) {
                 if (stock(ingredient.code) >= ingredient.quantity) continue
@@ -139,7 +162,8 @@ class SafeCampaignOps(
                 require(next.resourceCode in run.allowedResources && settings.allowedTypes?.contains("gather") != false)
                 if (char.inventory.sumOf { it.quantity } > char.inventoryMaxItems - 10) return deposit()
                 val tile = walkingTarget(char, "resource", next.resourceCode) ?: return result(blocker = "Gathering requires an unapproved route")
-                return result(atOrMove(char, tile, CampaignAction("gather", next.resourceCode)))
+                return result(atOrMove(char, tile, CampaignAction("gather", next.resourceCode,
+                    stageId = stage?.takeIf { it.kind == "gather" && it.code == next.resourceCode }?.id)))
             }
             is AcquireStep.Craft -> {
                 val item = requireNotNull(items[next.itemCode])
@@ -157,7 +181,8 @@ class SafeCampaignOps(
                 }
                 val tile = walkingTarget(char, "workshop", next.skill) ?: return result(blocker = "No walking-only workshop route")
                 return result(atOrMove(char, tile, CampaignAction("craft", item.code,
-                    trainingCraft = isTraining && item.code == craftTarget)))
+                    trainingCraft = isTraining && item.code == craftTarget,
+                    stageId = stageCraft?.takeIf { item.code == craftTarget }?.id)))
             }
             is AcquireStep.Fight -> error("Combat is not approved")
         }

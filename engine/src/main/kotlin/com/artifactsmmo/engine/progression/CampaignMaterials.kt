@@ -14,7 +14,8 @@ data class CampaignMaterialBill(val commitments: Map<String, Int>, val shortages
 
 /** Worst-case remaining approved crafts. Sibling branches share stock; outputs are never promised. */
 internal object CampaignMaterials {
-    fun plan(run: CampaignRun, progress: Int, level: Int?, inventory: Map<String, Int>, bank: Map<String, Int>): CampaignMaterialBill {
+    fun plan(run: CampaignRun, progress: Int, level: Int?, inventory: Map<String, Int>, bank: Map<String, Int>,
+             levels: Map<String, Int> = emptyMap()): CampaignMaterialBill {
         val held = mutableMapOf<String, Int>()
         val missing = mutableMapOf<String, Int>()
         val bag = inventory.toMutableMap()
@@ -47,6 +48,10 @@ internal object CampaignMaterials {
             if (crafts <= 0) return
             val recipe = requireNotNull(run.recipes[code]) { "Missing approved recipe for $code" }
             recipe.ingredients.forEach { (ingredient, n) -> obtain(ingredient, Math.multiplyExact(n, crafts), setOf(code)) }
+        }
+        // Unknown levels count as unfinished: the conservative bill includes the whole remaining stage.
+        run.stages.filter { it.kind == "craft" && (levels[it.skill] ?: 0) < it.targetLevel }.forEach {
+            inputs(it.code, (it.maxAttempts - it.attempts).coerceAtLeast(0))
         }
         run.training?.takeIf { level != null && level < it.targetLevel }?.let {
             inputs(it.recipeCode, (it.maxCrafts - it.craftAttempts).coerceAtLeast(0))

@@ -176,7 +176,10 @@ export interface ProgressionGoal {
   owned: number; status: ProgressionGoalStatus; detail: string
   blockers: ProgressionBlocker[]; materials: ProgressionMaterial[]; dependencies: ProgressionDependency[]; existingTaskIds: number[]
   materialCharacter?: string | null
+  ladder?: ProgressionLadder | null
 }
+export interface ProgressionLadderStage { kind: 'craft' | 'gather'; code: string; skill: string; fromLevel: number; targetLevel: number; maxAttempts: number }
+export interface ProgressionLadder { character: string; stages: ProgressionLadderStage[]; complete: boolean; notes: string[] }
 export interface ProgressionRecommendation {
   character?: string | null; action: string; code: string; skill?: string | null
   quantity?: number | null; targetLevel?: number | null; goalIds: string[]; reason: string
@@ -201,6 +204,12 @@ export interface CampaignStartRequest {
   goalId: string; character: string; previewCapturedAtMillis: number; progressUnits: number; maxActions: number; acknowledgeExecution: boolean
   trainingRecipeCode?: string | null; maxTrainingCrafts?: number
   helpers?: CampaignHelperRequest[]
+  stages?: CampaignStageRequest[]
+}
+export interface CampaignStageRequest { kind: 'craft' | 'gather'; code: string; targetLevel: number; maxAttempts: number }
+export interface CampaignStage extends CampaignStageRequest {
+  id: string; skill: string; baselineLevel: number; attempts: number; lastLevel?: number | null; lastXp?: number | null
+  pending: boolean; noXpObservations: number
 }
 export interface CampaignHelperRequest { character: string; itemCode: string; quantity: number; maxActions: number }
 export interface CampaignDelivery { quantity: number; inventoryBefore: number; bankBefore: number; attempt: number }
@@ -214,7 +223,7 @@ export interface CampaignTraining {
   recipeCode: string; skill: string; baselineLevel: number; targetLevel: number; maxCrafts: number; craftAttempts: number
   lastLevel?: number | null; lastXp?: number | null; pendingCraft: boolean; noXpObservations: number
 }
-export type CampaignPhase = 'WAITING_HELPERS' | 'SOURCING' | 'TRAINING' | 'OBJECTIVE' | 'VERIFYING'
+export type CampaignPhase = 'WAITING_HELPERS' | 'PREREQUISITES' | 'SOURCING' | 'TRAINING' | 'OBJECTIVE' | 'VERIFYING'
 export interface CampaignRecipe { skill: string; level: number; yield: number; ingredients: Record<string, number> }
 export interface CampaignRun {
   id: string; goalId: string; season: number; gameVersion: string; achievement: string; objectiveType: string; target: string
@@ -227,6 +236,7 @@ export interface CampaignRun {
   materialCommitments: Record<string, number>; materialShortages: Record<string, number>
   helpers: CampaignHelper[]
   campaignId?: string | null
+  stages?: CampaignStage[]
 }
 export interface MultiGoalStartRequest { slices: CampaignStartRequest[]; maxActions: number; acknowledgeExecution: boolean }
 export interface MultiGoalCampaign {
