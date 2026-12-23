@@ -21,6 +21,14 @@ Use Svelte 5 runes already established in the codebase (`$state`, `$derived`, `$
 - When Kotlin DTOs, `QueueModels`, or `TaskSpec` change, update `lib/types.ts` and every affected builder/formatter. Sealed Kotlin values arrive as `kind`-discriminated unions.
 - Keep hash routing unless deployment routing is deliberately changed; it allows Caddy to serve `index.html` without SPA fallback rules.
 
+## UI simplicity (Progression and future automation screens)
+
+- Organize screens around the decisions the user makes, not internal planner data.
+- Default view: a short summary, grouped one-line items and one primary action each. Put bills, dependencies, exact caps and codes behind collapsed **Details**/**Advanced**.
+- Prefill from suggestions; offer presets (for example Small/Medium/Large effort) instead of raw numbers.
+- Explain safety rules once, in plain language; the server enforces them. Do not repeat warnings in every section.
+- Settings that are rarely changed live behind a Settings view, not on the main screen.
+
 ## Validation
 
 From `web/`, run:

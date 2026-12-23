@@ -142,6 +142,8 @@ export interface ProgressionConfig {
   leadAlchemist: string | null
   excludedCharacters: string[]
   levelSpread: number
+  /** Minimum predicted solo win rate (0.8–1.0) before automated fights. */
+  minWinRate?: number
 }
 export type ProgressionGoalStatus = 'COMPLETE' | 'PROPOSED' | 'BLOCKED' | 'WAITING_EVENT' | 'WAITING_WORK' | 'NEEDS_REVIEW' | 'UNKNOWN'
 export type ProgressionBlocker = 'ROLE' | 'SKILL' | 'MATERIALS' | 'EXISTING_WORK' | 'CHARACTER_ALLOCATION' | 'EVENT' | 'SAFETY_REVIEW' | 'UNKNOWN_DATA'
@@ -229,7 +231,7 @@ export interface CampaignTraining {
   recipeCode: string; skill: string; baselineLevel: number; targetLevel: number; maxCrafts: number; craftAttempts: number
   lastLevel?: number | null; lastXp?: number | null; pendingCraft: boolean; noXpObservations: number
 }
-export type CampaignPhase = 'WAITING_HELPERS' | 'PREREQUISITES' | 'SOURCING' | 'TRAINING' | 'OBJECTIVE' | 'VERIFYING'
+export type CampaignPhase = 'WAITING_HELPERS' | 'PREREQUISITES' | 'SOURCING' | 'TRAINING' | 'OBJECTIVE' | 'VERIFYING' | 'EQUIPPING' | 'RESTING' | 'FIGHTING'
 export interface CampaignRecipe { skill: string; level: number; yield: number; ingredients: Record<string, number> }
 export interface CampaignRun {
   id: string; goalId: string; season: number; gameVersion: string; achievement: string; objectiveType: string; target: string
@@ -242,6 +244,7 @@ export interface CampaignRun {
   materialCommitments: Record<string, number>; materialShortages: Record<string, number>
   helpers: CampaignHelper[]
   campaignId?: string | null
+  combat?: CampaignCombat | null
   stages?: CampaignStage[]
 }
 export interface MultiGoalStartRequest { slices: CampaignStartRequest[]; maxActions: number; acknowledgeExecution: boolean }
@@ -505,3 +508,8 @@ export interface Craftable {
 }
 
 export const SKILLS = ['mining', 'woodcutting', 'fishing', 'alchemy', 'weaponcrafting', 'gearcrafting', 'jewelrycrafting', 'cooking'] as const
+export interface CampaignCombat {
+  monster: string; minWinRate: number; maxFightsWithoutProgress: number
+  loadout?: Record<string, string> | null; predictedWinRate?: number | null
+  fights: number; fightsSinceProgress: number; pendingFight: boolean
+}

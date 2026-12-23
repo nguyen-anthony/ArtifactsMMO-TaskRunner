@@ -94,7 +94,7 @@ data class CampaignTraining(
 )
 
 @Serializable
-enum class CampaignPhase { WAITING_HELPERS, PREREQUISITES, SOURCING, TRAINING, OBJECTIVE, VERIFYING }
+enum class CampaignPhase { WAITING_HELPERS, PREREQUISITES, SOURCING, TRAINING, OBJECTIVE, VERIFYING, EQUIPPING, RESTING, FIGHTING }
 
 /** Frozen recipe contract; changes require a new approval even within a game patch. */
 @Serializable
@@ -139,6 +139,24 @@ data class CampaignRun(
     val helpers: List<CampaignHelper> = emptyList(),
     val campaignId: String? = null,
     val stages: List<CampaignStage> = emptyList(),
+    val combat: CampaignCombat? = null,
+)
+
+/**
+ * Solo combat authority for one ordinary monster. The loadout is chosen once from owned gear
+ * and frozen; every fight re-checks the predicted win rate at full HP. One loss stops the plan.
+ */
+@Serializable
+data class CampaignCombat(
+    val monster: String,
+    val minWinRate: Double,
+    /** Stop when this many won fights pass without official progress (drop luck bound). */
+    val maxFightsWithoutProgress: Int,
+    val loadout: Map<String, String>? = null,
+    val predictedWinRate: Double? = null,
+    val fights: Int = 0,
+    val fightsSinceProgress: Int = 0,
+    val pendingFight: Boolean = false,
 )
 
 @Serializable
