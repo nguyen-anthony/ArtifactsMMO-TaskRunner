@@ -30,6 +30,8 @@ data class CampaignInspection(
     val phase: CampaignPhase = CampaignPhase.SOURCING, val skillLevel: Int? = null, val skillXp: Int? = null,
     val bill: CampaignMaterialBill? = null, val bankStock: Map<String, Int> = emptyMap(),
     val skillReadings: Map<String, SkillReading> = emptyMap(),
+    /** Specialist ladder is done but supplier hand-offs are still pending; take no action. */
+    val waitingForHelpers: Boolean = false,
 )
 
 interface CampaignOps {
@@ -56,6 +58,10 @@ class CampaignExecutor(private val controller: CampaignController, private val o
                 val message = "Verified official progress ${observed.progress}/${run.targetProgress}; bounded slice complete."
                 controller.finish(id, true, message)
                 return StepOutcome.Complete(message)
+            }
+            if (observed.waitingForHelpers && observed.blocker == null) {
+                ctx.status("Campaign: ladder done; waiting for supplier hand-offs")
+                return StepOutcome.Continue(5_000)
             }
             val blocker = observed.blocker ?: when {
                 run.actionAttempts >= run.maxActions -> "Action budget exhausted; official goal not yet satisfied. Review before another slice."

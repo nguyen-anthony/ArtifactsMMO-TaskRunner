@@ -38,8 +38,22 @@
     if (!ladder) return
     character = ladder.character
     stages = ladder.stages.map(({ kind, code, targetLevel, maxAttempts }) => ({ kind, code, targetLevel, maxAttempts }))
+    helpers = (ladder.suppliers ?? []).map((s) => ({ character: s.character, itemCode: s.itemCode, quantity: s.quantity, maxActions: s.maxActions,
+      stages: s.stages.map(({ kind, code, targetLevel, maxAttempts }) => ({ kind, code, targetLevel, maxAttempts })) }))
     acknowledge = false
   }
+  const supplierFor = (itemCode: string) => (ladder?.suppliers ?? []).find((s) => s.itemCode === itemCode)
+  function chooseSupplier(i: number, name: string) {
+    const h = helpers[i]
+    const suggestion = supplierFor(h.itemCode)
+    const pick = suggestion?.candidates.find((c) => c.character === name)
+    const oldCaps = (h.stages ?? []).reduce((n, s) => n + Number(s.maxAttempts), 0)
+    const caps = pick ? pick.stages.reduce((n, s) => n + s.maxAttempts, 0) : oldCaps
+    helpers[i] = { ...h, character: name, maxActions: Math.min(200, Number(h.maxActions) - oldCaps + caps),
+      stages: pick ? pick.stages.map(({ kind, code, targetLevel, maxAttempts }) => ({ kind, code, targetLevel, maxAttempts })) : h.stages }
+    acknowledge = false
+  }
+  const helperCaps = $derived(helpers.reduce((n, h) => n + (h.stages ?? []).reduce((m, s) => m + Number(s.maxAttempts), 0), 0))
   function stageState(run: CampaignRun, s: CampaignStage): string {
     const level = s.lastLevel
     if (level != null && level >= s.targetLevel) return s.attempts === 0 ? 'skipped — already satisfied' : 'done'
@@ -50,7 +64,7 @@
     return { goalId, character, previewCapturedAtMillis: preview?.plan?.computedAtMillis ?? 0,
       progressUnits: Number(units), maxActions: Number(budget), acknowledgeExecution: true,
       trainingRecipeCode: train ? trainingRecipe : null, maxTrainingCrafts: train ? Number(trainingBudget) : 0,
-      helpers: helpers.map((h) => ({ ...h, quantity: Number(h.quantity), maxActions: Number(h.maxActions) })), stages: stageRequests() }
+      helpers: helpers.map((h) => ({ ...h, quantity: Number(h.quantity), maxActions: Number(h.maxActions), stages: (h.stages ?? []).map((s) => ({ ...s, targetLevel: Number(s.targetLevel), maxAttempts: Number(s.maxAttempts) })) })), stages: stageRequests() }
   }
   function addSlice() {
     slices = [...slices, selection()]
@@ -75,7 +89,7 @@
       execution = await api.approveCampaign({ goalId, character, previewCapturedAtMillis: preview.plan.computedAtMillis,
         progressUnits: Number(units), maxActions: Number(budget), acknowledgeExecution: acknowledge,
         trainingRecipeCode: train ? trainingRecipe : null, maxTrainingCrafts: train ? Number(trainingBudget) : 0,
-        helpers: helpers.map((h) => ({ ...h, quantity: Number(h.quantity), maxActions: Number(h.maxActions) })), stages: stageRequests() })
+        helpers: helpers.map((h) => ({ ...h, quantity: Number(h.quantity), maxActions: Number(h.maxActions), stages: (h.stages ?? []).map((s) => ({ ...s, targetLevel: Number(s.targetLevel), maxAttempts: Number(s.maxAttempts) })) })), stages: stageRequests() })
       acknowledge = false
     } catch (e: any) { error = e.message } finally { busy = false }
   }
@@ -109,9 +123,14 @@
       <ol>
         {#each ladder.stages as s}<li>{s.kind === 'gather' ? 'Gather' : 'Craft'} <strong>{s.code}</strong> · {s.skill} {s.fromLevel} → {s.targetLevel} · up to {s.maxAttempts} attempts (estimate)</li>{/each}
       </ol>
+      {#each ladder.suppliers ?? [] as sup}
+        <p>Supplier <strong>{sup.character}</strong> trains, then deposits {sup.quantity} <strong>{sup.itemCode}</strong> · action cap {sup.maxActions} · {sup.reason}</p>
+        <ol>{#each sup.stages as s}<li>{s.kind === 'gather' ? 'Gather' : 'Craft'} <strong>{s.code}</strong> · {s.skill} {s.fromLevel} → {s.targetLevel} · up to {s.maxAttempts} attempts (estimate)</li>{/each}</ol>
+        <p class="muted">Qualified alternatives: {sup.candidates.map((c) => `${c.character} (${c.trainingLevels} training levels${c.idle ? ', free' : ', has queued work'})`).join(' · ')}</p>
+      {/each}
       {#each ladder.notes as note}<p class="muted">{note}</p>{/each}
       {#if !ladder.complete}<p class="bad">This chain does not fit one slice as suggested; approve a partial ladder or adjust it.</p>{/if}
-      <button disabled={busy} onclick={useSuggestedLadder}>Use suggested ladder (editable)</button>
+      <button disabled={busy} onclick={useSuggestedLadder}>Use suggested {ladder.suppliers?.length ? 'shared ' : ''}ladder (editable)</button>
     {:else if goalId}
       <p class="muted">No prerequisite training needed for this goal in the current preview.</p>
     {/if}
@@ -138,18 +157,31 @@
       </div>
       <p class="muted">One already-unlocked recipe, in the objective's skill, up to ten levels toward its unlock. The equipment crafter role is enforced. Training crafts consume both this cap and the overall action budget. XP/levels are re-read after each action; estimates never authorize extra crafts. Use prerequisite stages above for intermediate, gathering or multi-recipe training.</p>
     {/if}
-    <h4>Optional material helpers · crafting objectives only</h4>
-    <p class="muted">Each helper must be a different character supplying a different missing input. Quotas must match the bounded missing input bill (1–100 units). Helpers can gather or perform already-unlocked non-equipment crafts, including cooking/alchemy; no helper training or helper-to-helper chains. The specialist waits for all confirmed deliveries, then rechecks actual stock.</p>
+    <h4>Material helpers and suppliers · crafting objectives only</h4>
+    <p class="muted">Up to two helpers, each a different character supplying a different missing input; quotas must match the bounded missing input bill (1–100 units). A supplier may run its own ladder (up to 4 stages, 3 per skill, non-equipment skills only) in parallel with the specialist, then gather or craft the quota and deposit it. The specialist finishes its own stages, then waits for all confirmed deliveries and rechecks actual stock. Choose any qualified character; the slice never reassigns work itself.</p>
     {#each helpers as h, i}
+      {@const sup = supplierFor(h.itemCode)}
       <div class="row">
-        <label>Helper character<select bind:value={h.character}><option value="">Choose helper</option>{#each preview?.plan?.characters ?? [] as c}<option value={c.name}>{c.name}</option>{/each}</select></label>
+        <label>Helper character<select value={h.character} onchange={(e) => chooseSupplier(i, e.currentTarget.value)}><option value="">Choose helper</option>{#each sup ? sup.candidates.map((c) => c.character) : (preview?.plan?.characters ?? []).map((c) => c.name) as name}<option value={name}>{name}{sup && name === sup.character ? ' (suggested)' : ''}</option>{/each}</select></label>
         <label>Required input code<input bind:value={h.itemCode} placeholder="Missing material code" /></label>
         <label>Delivery quota<input type="number" min="1" max="100" bind:value={h.quantity} /></label>
         <label>Helper action cap<input type="number" min="1" max="200" bind:value={h.maxActions} /></label>
         <button onclick={() => helpers = helpers.filter((_, n) => n !== i)}>Remove helper</button>
       </div>
+      {#each h.stages ?? [] as s, j}
+        <div class="row">
+          <span>{h.character || 'helper'} stage {j + 1}.</span>
+          <label>Kind<select bind:value={s.kind}><option value="gather">Gather resource</option><option value="craft">Craft recipe</option></select></label>
+          <label>{s.kind === 'gather' ? 'Resource code' : 'Recipe code'}<input bind:value={s.code} /></label>
+          <label>Target level<input type="number" min="1" bind:value={s.targetLevel} /></label>
+          <label>Attempt cap (1–100)<input type="number" min="1" max="100" bind:value={s.maxAttempts} /></label>
+          <button onclick={() => { h.stages = (h.stages ?? []).filter((_, n) => n !== j); acknowledge = false }}>Remove stage</button>
+        </div>
+      {/each}
+      <button disabled={busy || (h.stages ?? []).length >= 4} onclick={() => { h.stages = [...(h.stages ?? []), { kind: 'gather', code: '', targetLevel: 1, maxAttempts: 25 }]; acknowledge = false }}>Add {h.character || 'helper'} stage</button>
     {/each}
-    <button disabled={helpers.length >= 2 || busy} onclick={() => helpers = [...helpers, { character: '', itemCode: '', quantity: 1, maxActions: 50 }]}>Add explicitly approved helper</button>
+    <button disabled={helpers.length >= 2 || busy} onclick={() => helpers = [...helpers, { character: '', itemCode: '', quantity: 1, maxActions: 50, stages: [] }]}>Add explicitly approved helper</button>
+    <p class={stageCaps + helperCaps > Number(budget) ? 'bad' : 'muted'}>Shared training caps: {character || 'specialist'} {stageCaps}{#each helpers as h} + {h.character || 'helper'} {(h.stages ?? []).reduce((n, s) => n + Number(s.maxAttempts), 0)}{/each} = {stageCaps + helperCaps} / {budget} slice actions.</p>
     <p class="muted">All helper moves, production and bank transfers consume the same overall action budget, not an additional allowance. Approval stays paused until every task link is saved. Inspect each helper and quota before Resume. Failure stops the slice; no automatic replacement or spending fallback.</p>
     <p class="muted">Refresh and review a preview less than two minutes old before approving. Moves and transfers also consume the action budget. Each craft produces its recipe yield, which may exceed the remaining slice units. Approval expires after six hours. Three consecutive attempts without observable progress stop the slice.</p>
     <label><input type="checkbox" bind:checked={acknowledge} /> I reviewed this goal, specialist, prerequisite stages, training and any helper quotas, and authorize creating these paused, bounded tasks. I understand Resume will perform game actions on every listed character.</label>
@@ -203,6 +235,14 @@
       {#each run.helpers ?? [] as h (h.id)}
         <p><strong>{h.character} → {h.itemCode}</strong> · {h.status.toLowerCase()} · confirmed deposits {h.deliveredUnits}/{h.quantity} · actions {h.actionAttempts}/{h.maxActions} (shared total above) · task {h.taskId ? `#${h.taskId}` : run.campaignId ? 'not started — frozen campaign intent' : 'unlinked — stop and review'}{h.pendingDelivery ? ' · deposit receipt awaiting reconciliation' : ''}</p>
         <p class="muted">Helper material intent: {stock(h.materialCommitments)}. Shortages: {stock(h.materialShortages)}. Existing output in the helper's starting inventory is not donated; only newly produced surplus is delivered.</p>
+        {#if h.stages?.length}
+          <ol>
+            {#each h.stages as s (s.id)}
+              {@const first = h.stages.find((x) => x.lastLevel == null || x.lastLevel < x.targetLevel)}
+              <li><strong>{s.lastLevel != null && s.lastLevel >= s.targetLevel ? (s.attempts === 0 ? 'skipped — already satisfied' : 'done') : first?.id === s.id ? 'active' : 'waiting'}</strong> · {s.kind} {s.code} · {s.skill} {s.baselineLevel} → {s.targetLevel} · official level {s.lastLevel ?? 'not read'}, XP {s.lastXp ?? 'not read'} · attempts {s.attempts}/{s.maxAttempts}{s.noXpObservations ? ` · ${s.noXpObservations}/3 attempts without XP` : ''}</li>
+            {/each}
+          </ol>
+        {/if}
       {/each}
       {#if !run.campaignId && (run.status === 'PAUSED' || run.status === 'RUNNING')}
         <div class="row">

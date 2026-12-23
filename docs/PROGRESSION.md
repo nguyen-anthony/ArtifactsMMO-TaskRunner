@@ -265,9 +265,36 @@ Execution rules:
 - Gathering XP follows the game rule that a level-L resource gives XP up to skill level
   L + 11 (for example level 1 → 12, level 10 → 21, level 20 → 31), the same window as
   crafting. This is an approval/stop predicate, not a promise that a cap earns enough XP.
-- Stages run on the slice's own character. Helpers still never train; a different
-  character's prerequisites require that character's own slice.
+- The specialist's stages run on the slice's own character. Other characters train
+  only as approved **suppliers** (next section).
 - Old approvals and clients default to no stages and gain no new authority.
+
+### Shared ladders across characters
+
+A crafting slice can approve up to two **suppliers** (three characters in total) that
+train their own ladder, produce a fixed input quota and deposit it for the specialist.
+
+- Preview: the goal's ladder lists the specialist's stages plus one supplier per input the
+  specialist cannot yet make (non-equipment only), with that supplier's stages and quota.
+  The suggested supplier needs the fewest training levels, then prefers characters with no
+  queued work and a level spread close to the group. Every qualified alternative is listed
+  with its own stages; you choose. A second supplier is suggested only when a qualified
+  character is free; otherwise the remaining input stays with the specialist.
+- Approval: **Use suggested shared ladder** fills every lane; changing a supplier swaps in
+  that candidate's stages. Supplier stages follow the same rules as specialist stages
+  (4 stages, 3 per skill, ≤10 levels, XP window, must unlock what its hand-off needs,
+  never past it), never train equipment skills or craft the hand-off itself, and must
+  leave room in the supplier's action cap for production. All specialist and supplier
+  stage caps together must fit the shared slice budget.
+- Execution: suppliers and the specialist train in parallel. Supplier attempts are
+  debited write-ahead from the stage cap, the supplier cap and the shared slice/campaign
+  budget. When a supplier's bag fills during training it may deposit only its own stage
+  drops/outputs; these are not deliveries. Hand-off deposits keep the existing receipt
+  reconciliation. The specialist finishes its own stages, then waits until every
+  delivery is confirmed.
+- Stops: a supplier's exhausted stage cap, three attempts without XP, a changed
+  recipe/resource, regression or a lost unprovable deposit stops the whole slice. Work is
+  never moved to another character.
 
 ### Approval-gated multi-goal scheduling
 
@@ -536,9 +563,8 @@ restart. Reopening rebuilds from game state rather than replaying stale proposal
 
 1. Review the refined dry run against the deployed account. Calibrate decisions
    and aggregate campaign demand where the review reveals gaps.
-2. Extend ladders to validated conditional routes and per-character prerequisite
-   slices coordinated by the scheduler. Fully transactional ownership for every legacy
-   consumer remains future work.
+2. Extend ladders to validated conditional routes; fully transactional ownership for
+   every legacy consumer remains future work.
 3. Extend the finite multi-goal scheduler only after acceptance: richer dependency
    ranking (stage progress is already counted), without silently increasing authority.
 4. Add useful gear/XP routes, cook/alchemist supply demand and approved shared spending.
@@ -568,7 +594,10 @@ pause/stop. No development test enables a live engine or performs real account a
 Ladder tests cover an uneven account (mining 10, jewelry 20) that gathers to unlock an
 intermediate bar, climbs two jewelry recipes and earns official credit over mocked
 HTTP, plus restart mid-ladder, lost stage responses, external level jumps, cap/no-XP
-stops and rejected invalid ladders.
+stops and rejected invalid ladders. Shared-ladder tests run a specialist and a mining
+supplier in parallel (supplier trains, crafts and deposits a bar; specialist climbs two
+recipes, waits, then earns credit), plus lost supplier responses, restarts, supplier
+no-XP stops, invalid supplier ladders and the free-third-character rule.
 Docker-backed database integration tests and a deployed preview plus a separately
 selected tiny live slice remain required acceptance work; offline success is not
 account acceptance or authorization to deploy/execute.

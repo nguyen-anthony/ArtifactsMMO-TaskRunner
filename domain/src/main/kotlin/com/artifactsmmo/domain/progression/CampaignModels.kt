@@ -46,7 +46,11 @@ data class CampaignStage(
 )
 
 @Serializable
-data class CampaignHelperRequest(val character: String, val itemCode: String, val quantity: Int, val maxActions: Int = 50)
+data class CampaignHelperRequest(
+    val character: String, val itemCode: String, val quantity: Int, val maxActions: Int = 50,
+    /** Ordered ladder this supplier runs before producing its quota; caps count against [maxActions]. */
+    val stages: List<CampaignStageRequest> = emptyList(),
+)
 
 @Serializable
 enum class CampaignHelperStatus { PENDING, DELIVERED }
@@ -71,6 +75,7 @@ data class CampaignHelper(
     val noProgressObservations: Int = 0,
     val materialCommitments: Map<String, Int> = emptyMap(),
     val materialShortages: Map<String, Int> = emptyMap(),
+    val stages: List<CampaignStage> = emptyList(),
 )
 
 /** Fixed authority for one skill unlock, not an open-ended leveling policy. */

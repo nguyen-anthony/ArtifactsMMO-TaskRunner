@@ -179,7 +179,12 @@ export interface ProgressionGoal {
   ladder?: ProgressionLadder | null
 }
 export interface ProgressionLadderStage { kind: 'craft' | 'gather'; code: string; skill: string; fromLevel: number; targetLevel: number; maxAttempts: number }
-export interface ProgressionLadder { character: string; stages: ProgressionLadderStage[]; complete: boolean; notes: string[] }
+export interface ProgressionSupplierCandidate { character: string; stages: ProgressionLadderStage[]; trainingLevels: number; idle: boolean }
+export interface ProgressionSupplierLadder {
+  character: string; itemCode: string; quantity: number; maxActions: number; stages: ProgressionLadderStage[]
+  candidates: ProgressionSupplierCandidate[]; reason: string
+}
+export interface ProgressionLadder { character: string; stages: ProgressionLadderStage[]; complete: boolean; notes: string[]; suppliers?: ProgressionSupplierLadder[] }
 export interface ProgressionRecommendation {
   character?: string | null; action: string; code: string; skill?: string | null
   quantity?: number | null; targetLevel?: number | null; goalIds: string[]; reason: string
@@ -211,9 +216,10 @@ export interface CampaignStage extends CampaignStageRequest {
   id: string; skill: string; baselineLevel: number; attempts: number; lastLevel?: number | null; lastXp?: number | null
   pending: boolean; noXpObservations: number
 }
-export interface CampaignHelperRequest { character: string; itemCode: string; quantity: number; maxActions: number }
+export interface CampaignHelperRequest { character: string; itemCode: string; quantity: number; maxActions: number; stages?: CampaignStageRequest[] }
 export interface CampaignDelivery { quantity: number; inventoryBefore: number; bankBefore: number; attempt: number }
-export interface CampaignHelper extends CampaignHelperRequest {
+export interface CampaignHelper extends Omit<CampaignHelperRequest, 'stages'> {
+  stages?: CampaignStage[]
   id: string; allowedItems: string[]; allowedResources: string[]; taskId?: number | null; status: 'PENDING' | 'DELIVERED'
   deliveredUnits: number; baselineInventory?: number | null; actionAttempts: number; craftAttempts: number; pendingAction: boolean
   pendingDelivery?: CampaignDelivery | null; lastObservation?: string | null; noProgressObservations: number

@@ -68,7 +68,7 @@ internal object CampaignLadders {
      * Returns null when nothing needs training. Estimates are conservative defaults, not XP bills.
      */
     fun suggest(s: ProgressionSnapshot, config: ProgressionConfig, type: String, target: String,
-                c: ProgressionCharacter): ProgressionLadder? {
+                c: ProgressionCharacter, supplied: Set<String> = emptySet()): ProgressionLadder? {
         val items = s.items.associateBy { it.code }
         val needs = mutableMapOf<String, Pair<Int, Int>>() // skill -> (level, depth)
         fun need(skill: String, level: Int, depth: Int) {
@@ -83,7 +83,7 @@ internal object CampaignLadders {
             sources.minBy { it.level }.let { need(it.skill, it.level, depth) }
         }
         fun visit(code: String, depth: Int, path: Set<String>) {
-            if (code in path || path.size >= 12) return
+            if (code in path || path.size >= 12 || code in supplied) return
             val craft = items[code]?.craft
             if (craft != null && craft.items.isNotEmpty() && craft.skill != null) {
                 need(craft.skill!!, craft.level ?: 1, depth)
@@ -113,6 +113,69 @@ internal object CampaignLadders {
         if (stages.any { it.skill in EQUIPMENT } && c.name != config.equipmentCrafter) notes += "Equipment training belongs to the configured specialist."
         return ProgressionLadder(c.name, stages.take(MAX_STAGES), notes.isEmpty(), notes +
             "Attempt caps are editable conservative defaults, not XP guarantees. Actual official levels are re-read before every action.")
+    }
+
+    /**
+     * Shared ladder for a crafting goal: the specialist keeps the root craft, and up to two suppliers
+     * train and hand off inputs the specialist lacks. The first supplier is always suggested when it
+     * removes specialist training; a second only when an idle qualified character exists. The user
+     * chooses among [ProgressionSupplierCandidate]s; approval re-validates everything.
+     */
+    fun suggestShared(s: ProgressionSnapshot, config: ProgressionConfig, target: String,
+                      specialist: ProgressionCharacter, workers: List<ProgressionCharacter>): ProgressionLadder? {
+        val items = s.items.associateBy { it.code }
+        val busy = s.queuedTasks.filter { !it.status.isTerminal }.flatMap { listOfNotNull(it.assignedCharacter, it.claimedBy) }.toSet()
+        // Top-most non-equipment inputs the specialist cannot produce yet, with per-unit quantities.
+        val supply = linkedMapOf<String, Int>()
+        fun walk(code: String, qty: Int, path: Set<String>) {
+            if (code in path || path.size >= 12) return
+            val craft = items[code]?.craft
+            val root = code == target
+            if (!root && craft?.skill !in EQUIPMENT && suggest(s, config, "crafting", code, specialist) != null) {
+                supply[code] = (supply[code] ?: 0) + qty; return
+            }
+            if (craft != null && craft.items.isNotEmpty()) {
+                val batches = (qty + (craft.quantity ?: 1).coerceAtLeast(1) - 1) / (craft.quantity ?: 1).coerceAtLeast(1)
+                craft.items.forEach { walk(it.code, it.quantity * batches, path + code) }
+            }
+        }
+        walk(target, 1, emptySet())
+        val suppliers = mutableListOf<ProgressionSupplierLadder>()
+        val taken = mutableSetOf(specialist.name)
+        for ((code, perUnit) in supply.entries.sortedByDescending { (code, _) -> trainingLevels(suggest(s, config, "crafting", code, specialist)) }) {
+            if (suppliers.size == 2) break
+            val quantity = perUnit - (s.availableBank[code] ?: 0) - (specialist.inventory[code] ?: 0)
+            if (quantity <= 0) continue
+            val candidates = workers.filter { it.name !in taken && it.enabled && it.name !in config.excludedCharacters }.mapNotNull { w ->
+                val ladder = suggest(s, config, "crafting", code, w)
+                if (ladder != null && (!ladder.complete || ladder.stages.any { it.skill in EQUIPMENT })) return@mapNotNull null
+                if (items[code]?.craft?.let { w.allowedTypes?.contains("craft") == false } == true) return@mapNotNull null
+                ProgressionSupplierCandidate(w.name, ladder?.stages.orEmpty(), trainingLevels(ladder), w.name !in busy)
+            }.sortedWith(compareBy<ProgressionSupplierCandidate> { it.trainingLevels }.thenBy { !it.idle }.thenBy { spread(workers, it.character) }.thenBy { it.character })
+            // The second supplier is only pulled in when someone is free; otherwise the specialist keeps it.
+            val pick = (if (suppliers.isEmpty()) candidates.firstOrNull() else candidates.firstOrNull { it.idle }) ?: continue
+            taken += pick.character
+            val steps = (items[code]?.craft?.items?.sumOf { it.quantity } ?: 1) * quantity + quantity + 10
+            suppliers += ProgressionSupplierLadder(pick.character, code, quantity,
+                minOf(200, pick.stages.sumOf { it.maxAttempts } + steps), pick.stages, candidates,
+                if (pick.trainingLevels == 0) "${pick.character} already qualifies; no training needed"
+                else "${pick.character} needs the fewest training levels (${pick.trainingLevels})${if (pick.idle) " and has no queued work" else ""}")
+        }
+        val own = suggest(s, config, "crafting", target, specialist, suppliers.map { it.itemCode }.toSet())
+        if (own == null && suppliers.isEmpty()) return null
+        val notes = own?.notes.orEmpty().toMutableList()
+        val caps = own?.stages.orEmpty().sumOf { it.maxAttempts } + suppliers.sumOf { it.maxActions }
+        if (caps > 200) notes.add(0, "Shared caps total $caps; one slice allows 200 actions. Reduce caps, quantities or split the work.")
+        if (suppliers.isNotEmpty()) notes.add(0, "Suppliers train and deposit their hand-off in parallel; ${specialist.name} waits for confirmed deliveries before the final craft.")
+        return ProgressionLadder(specialist.name, own?.stages.orEmpty(), (own?.complete ?: true) && caps <= 200, notes, suppliers)
+    }
+
+    private fun trainingLevels(l: ProgressionLadder?): Int = l?.stages?.sumOf { it.targetLevel - it.fromLevel } ?: 0
+
+    /** Soft preference: characters whose total skill levels are closest to the group average. */
+    private fun spread(workers: List<ProgressionCharacter>, name: String): Int {
+        val avg = workers.map { it.levels.values.sum() }.average()
+        return workers.single { it.name == name }.levels.values.sum().let { kotlin.math.abs(it - avg).toInt() / 5 }
     }
 
     private fun nextStage(s: ProgressionSnapshot, config: ProgressionConfig, c: ProgressionCharacter, items: Map<String, Item>,

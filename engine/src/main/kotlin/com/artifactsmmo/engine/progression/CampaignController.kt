@@ -363,6 +363,9 @@ class CampaignController(
             require(stage.targetLevel <= need) { "Stage ${i + 1}: ${stage.skill} target ${stage.targetLevel} exceeds the needed level $need" }
         }
         val helpers = CampaignHelperPlanning.validate(request.helpers, snapshot, config, character.name, allowedItems, request.maxActions)
+        require(stages.sumOf { it.maxAttempts } + request.maxTrainingCrafts + helpers.sumOf { h -> h.stages.sumOf { it.maxAttempts } } <= request.maxActions) {
+            "Specialist and supplier stage caps together must fit within the shared slice action budget"
+        }
         val work = ProgressionWorkContext(snapshot)
         val crewItems = allowedItems + helpers.flatMap { it.allowedItems }
         require(work.understood && crewItems.none { work.producing(it).isNotEmpty() || work.consuming(it).isNotEmpty() }) {
@@ -390,7 +393,7 @@ class CampaignController(
         val plannedHelpers = helpers.map { h ->
             require(h.quantity == bill.shortages[h.itemCode]) { "Helper ${h.character} quota must equal the bounded missing input bill (${bill.shortages[h.itemCode] ?: 0} ${h.itemCode}); reduce the batch if over 100 units" }
             val c = snapshot.characters.single { it.name == h.character }
-            val helperBill = CampaignMaterials.plan(run.forHelper(h), 0, null, c.inventory - h.itemCode, pool)
+            val helperBill = CampaignMaterials.plan(run.forHelper(h), 0, null, c.inventory - h.itemCode, pool, c.levels)
             require(helperBill.shortages.keys.all { code -> snapshot.resources.any { r -> r.code in h.allowedResources && r.drops.any { it.code == code } } }) {
                 "Helper batch needs unavailable non-gatherable inputs"
             }
@@ -484,7 +487,9 @@ class CampaignController(
                 owned(task, run) && (run.status == CampaignStatus.COMPLETED || run.status == CampaignStatus.FAILED ||
                     spec.helperId?.let { id -> run.helpers.any { it.id == id && it.status == CampaignHelperStatus.DELIVERED } } == true ||
                      (run.status == CampaignStatus.RUNNING && campaignEnabled(configs.campaignExecution(), run) && configs.progression().enabled &&
-                        (spec.helperId != null || run.helpers.all { it.status == CampaignHelperStatus.DELIVERED })))
+                        (spec.helperId != null || run.helpers.all { it.status == CampaignHelperStatus.DELIVERED } ||
+                            // The specialist trains its own ladder in parallel while suppliers work.
+                            run.stages.any { (it.lastLevel ?: Int.MIN_VALUE) < it.targetLevel })))
             }
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { false }
@@ -509,7 +514,16 @@ class CampaignController(
             deliveredUnits = delivered, status = if (delivered >= h.quantity) CampaignHelperStatus.DELIVERED else CampaignHelperStatus.PENDING,
             pendingAction = false, pendingDelivery = null, lastObservation = observation.signature,
             noProgressObservations = if (h.pendingAction && h.lastObservation == observation.signature) h.noProgressObservations + 1 else 0,
-            materialCommitments = observation.bill.commitments, materialShortages = observation.bill.shortages)
+            materialCommitments = observation.bill.commitments, materialShortages = observation.bill.shortages,
+            stages = h.stages.map { st ->
+                val reading = observation.skillReadings[st.skill] ?: return@map st
+                val changed = reading.level != st.lastLevel || reading.xp != st.lastXp
+                st.copy(lastLevel = reading.level, lastXp = reading.xp, pending = false, noXpObservations = when {
+                    st.pending && !changed -> st.noXpObservations + 1
+                    changed -> 0
+                    else -> st.noXpObservations
+                })
+            })
         val helpers = run.helpers.map { if (it.id == helperId) updated else it }
         val next = run.copy(helpers = helpers, phase = if (helpers.all { it.status == CampaignHelperStatus.DELIVERED }) CampaignPhase.SOURCING else CampaignPhase.WAITING_HELPERS)
         save(state, next)
@@ -527,15 +541,23 @@ class CampaignController(
             run.actionAttempts >= run.maxActions || !campaignBudgetAvailable(state, run) || h.actionAttempts >= h.maxActions || h.status == CampaignHelperStatus.DELIVERED || h.pendingDelivery != null) return@withLock null
         val craft = action.kind == "craft" && action.code == h.itemCode
         if (craft && h.craftAttempts >= rootCraftLimit(run.forHelper(h))) return@withLock null
+        if (action.stageId != null && h.stages.singleOrNull { it.id == action.stageId }?.let { it.attempts < it.maxAttempts && it.noXpObservations < 3 } != true)
+            return@withLock null
         val attempt = h.actionAttempts + 1
-        val receipt = if (action.kind == "deposit") {
+        val stash = action.kind == "deposit" && h.itemCode !in action.items.keys
+        val receipt = if (action.kind == "deposit" && !stash) {
             require(action.items.keys == setOf(h.itemCode)) { "Helpers deposit only their assigned output" }
             val quantity = action.items.getValue(h.itemCode)
             require(quantity in 1..(h.quantity - h.deliveredUnits) && quantity <= observation.inventoryTarget - requireNotNull(h.baselineInventory))
             CampaignDelivery(quantity, observation.inventoryTarget, observation.bankTarget, attempt)
         } else null
+        if (stash) {
+            val stageOutputs = h.stages.flatMap { st -> if (st.kind == "craft") listOf(st.code) else h.allowedItems.toList() }.toSet()
+            require(h.stages.isNotEmpty() && action.items.keys.all { it in h.allowedItems && it in stageOutputs }) { "Suppliers stash only approved stage drops" }
+        }
         val updated = h.copy(actionAttempts = attempt, craftAttempts = h.craftAttempts + if (craft) 1 else 0,
-            pendingAction = true, pendingDelivery = receipt)
+            pendingAction = true, pendingDelivery = receipt,
+            stages = h.stages.map { if (it.id == action.stageId) it.copy(attempts = it.attempts + 1, pending = true) else it })
         save(state, run.copy(actionAttempts = run.actionAttempts + 1, helpers = run.helpers.map { if (it.id == helperId) updated else it },
             message = "Helper ${h.character}: action ${run.actionAttempts + 1}/${run.maxActions} authorized; shared budget debited."))
         attempt
@@ -673,7 +695,7 @@ class CampaignController(
                 if (h.status == CampaignHelperStatus.DELIVERED) h.copy(materialCommitments = emptyMap()) else {
                     val c = snapshot.characters.single { it.name == h.character }
                     val available = ((c.inventory[h.itemCode] ?: 0) - (h.baselineInventory ?: (c.inventory[h.itemCode] ?: 0))).coerceAtLeast(0)
-                    val bill = CampaignMaterials.plan(run.forHelper(h), h.deliveredUnits + available, null, c.inventory, pool)
+                    val bill = CampaignMaterials.plan(run.forHelper(h), h.deliveredUnits + available, null, c.inventory, pool, c.levels)
                     h.copy(materialCommitments = clamp(bill.commitments), materialShortages = bill.shortages)
                 }
             })

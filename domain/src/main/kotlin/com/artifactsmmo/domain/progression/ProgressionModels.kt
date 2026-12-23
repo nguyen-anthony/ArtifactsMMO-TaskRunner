@@ -140,6 +140,29 @@ data class ProgressionLadder(
     /** False when the chain exceeds one slice's limits or lacks an eligible recipe/resource. */
     val complete: Boolean,
     val notes: List<String> = emptyList(),
+    /** Suggested suppliers that train and hand off inputs; the user may pick any listed candidate. */
+    val suppliers: List<ProgressionSupplierLadder> = emptyList(),
+)
+
+/** One supplier hand-off: train [stages], then deposit [quantity] [itemCode]. */
+@Serializable
+data class ProgressionSupplierLadder(
+    val character: String,
+    val itemCode: String,
+    val quantity: Int,
+    val maxActions: Int,
+    val stages: List<ProgressionLadderStage>,
+    /** Qualified alternatives (including [character]) with their own suggested stages. */
+    val candidates: List<ProgressionSupplierCandidate> = emptyList(),
+    val reason: String = "",
+)
+
+@Serializable
+data class ProgressionSupplierCandidate(
+    val character: String,
+    val stages: List<ProgressionLadderStage>,
+    val trainingLevels: Int,
+    val idle: Boolean,
 )
 
 @Serializable
