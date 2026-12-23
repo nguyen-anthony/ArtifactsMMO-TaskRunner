@@ -3,6 +3,7 @@ package com.artifactsmmo.server.api
 import com.artifactsmmo.domain.progression.ProgressionConfig
 import com.artifactsmmo.domain.progression.ProgressionState
 import com.artifactsmmo.domain.progression.CampaignStartRequest
+import com.artifactsmmo.domain.progression.MultiGoalStartRequest
 import com.artifactsmmo.engine.progression.CampaignController
 import com.artifactsmmo.engine.config.TypedConfigs
 import io.ktor.server.request.receive
@@ -26,6 +27,17 @@ fun Route.progressionRoutes(b: ApiBackend) {
         post("/execution/approve") {
             val campaign = b.campaign ?: return@post call.respond(HttpStatusCode.ServiceUnavailable, ApiError("Engine not running"))
             call.respond(campaign.approve(call.receive<CampaignStartRequest>()))
+        }
+        post("/execution/campaigns/approve") {
+            val campaign = b.campaign ?: return@post call.respond(HttpStatusCode.ServiceUnavailable, ApiError("Engine not running"))
+            call.respond(campaign.approveMulti(call.receive<MultiGoalStartRequest>()))
+        }
+        for (operation in listOf("pause", "resume", "stop")) {
+            post("/execution/campaigns/{id}/$operation") {
+                val campaign = b.campaign ?: if (operation == "resume")
+                    return@post call.respond(HttpStatusCode.ServiceUnavailable, ApiError("Engine not running")) else offlineControls
+                call.respond(campaign.controlMulti(requireNotNull(call.parameters["id"]), operation))
+            }
         }
         post("/execution/{id}/pause") {
             val campaign = b.campaign ?: offlineControls

@@ -33,6 +33,7 @@ import com.artifactsmmo.engine.progression.SafeCampaignOps
 import com.artifactsmmo.engine.progression.CampaignBankGuard
 import com.artifactsmmo.engine.progression.CampaignCommitments
 import com.artifactsmmo.engine.progression.CampaignHelperExecutor
+import com.artifactsmmo.engine.progression.CampaignScheduler
 import com.artifactsmmo.engine.queue.TaskQueue
 import com.artifactsmmo.engine.realtime.EventTaskProducer
 import com.artifactsmmo.engine.realtime.LegacyEventPlanner
@@ -306,6 +307,7 @@ class Engine(
         RaidTaskProducer(queue, configs, { client.raids.getRaids().data }, LegacyRaidPlanner(coop),
             webSocket.messages, log = log, reserver = bankState).start(scope)
         ScheduleRunner(schedules, queue, log = log).start(scope)
+        CampaignScheduler(campaign, log).start(scope)
         OfferingTaskProducer(queue, configs, { characters }, log = log).start(scope)
         toolKit.start(scope)
         cleanup.start(scope)

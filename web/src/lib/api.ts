@@ -9,7 +9,7 @@ import type {
   BankThreshold, ThresholdSettings, ThresholdsState, CleanupConfig, CleanupState, GePrice, ActiveEvent,
   GeOrdersPage, GeMarket, GeOrder, GeHistory, GePending, GeConfig, GeConfigState, TaskMasterConfig, DiscardConfig, ItemTaskDef,
   ProgressionConfig, ProgressionState,
-  CampaignStartRequest, CampaignExecutionState,
+  CampaignStartRequest, CampaignExecutionState, MultiGoalStartRequest,
 } from './types'
 
 export class ApiError extends Error {
@@ -48,6 +48,9 @@ export const api = {
   saveProgression: (config: ProgressionConfig) => request<ProgressionState>('PUT', '/progression/config', config),
   campaignExecution: () => request<CampaignExecutionState>('GET', '/progression/execution'),
   approveCampaign: (requestBody: CampaignStartRequest) => request<CampaignExecutionState>('POST', '/progression/execution/approve', requestBody),
+  approveMultiGoalCampaign: (body: MultiGoalStartRequest) => request<CampaignExecutionState>('POST', '/progression/execution/campaigns/approve', body),
+  controlMultiGoalCampaign: (id: string, operation: 'resume' | 'pause' | 'stop') =>
+    request<CampaignExecutionState>('POST', `/progression/execution/campaigns/${encodeURIComponent(id)}/${operation}`),
   controlCampaign: (id: string, operation: 'pause' | 'resume' | 'stop') =>
     request<CampaignExecutionState>('POST', `/progression/execution/${encodeURIComponent(id)}/${operation}`),
   login: (key: string) => request<Me>('POST', '/login', { key }),

@@ -106,7 +106,35 @@ data class CampaignRun(
     val materialCommitments: Map<String, Int> = emptyMap(),
     val materialShortages: Map<String, Int> = emptyMap(),
     val helpers: List<CampaignHelper> = emptyList(),
+    val campaignId: String? = null,
 )
 
 @Serializable
-data class CampaignExecutionState(val runs: List<CampaignRun> = emptyList())
+data class CampaignExecutionState(
+    val runs: List<CampaignRun> = emptyList(),
+    val campaigns: List<MultiGoalCampaign> = emptyList(),
+)
+
+/** A finite set of frozen slices, not permission to generate more work. */
+@Serializable
+data class MultiGoalStartRequest(
+    val slices: List<CampaignStartRequest>,
+    val maxActions: Int,
+    val acknowledgeExecution: Boolean = false,
+)
+
+@Serializable
+data class MultiGoalCampaign(
+    val id: String,
+    val runIds: List<String>,
+    val maxActions: Int,
+    val createdAtMillis: Long,
+    val expiresAtMillis: Long,
+    val status: CampaignStatus = CampaignStatus.PAUSED,
+    val actionAttempts: Int = 0,
+    val activeRunId: String? = null,
+    /** Written before enqueue. A missing link after this marker is never retried. */
+    val startedRunIds: Set<String> = emptySet(),
+    val waitingChecks: Int = 0,
+    val message: String = "Approved fixed objective slices, paused. Resume explicitly to permit scheduling and game actions.",
+)

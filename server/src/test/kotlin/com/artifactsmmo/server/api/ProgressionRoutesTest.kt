@@ -139,6 +139,37 @@ class ProgressionRoutesTest {
         assertEquals(HttpStatusCode.OK, c.post("/api/progression/execution/${crew.id}/stop").status)
         assertEquals(TaskStatus.CANCELLED, rows.getValue(crew.taskId!!).status)
         assertEquals(TaskStatus.CANCELLED, rows.getValue(crew.helpers.single().taskId!!).status)
+
+        snapshot = snapshot.copy(achievements = listOf(
+            Achievement("ore_a", points = 1, objectives = listOf(AchievementObjective("gathering", "ore", 100, 0))),
+            Achievement("ore_b", points = 1, objectives = listOf(AchievementObjective("gathering", "ore", 100, 0)))))
+        val goals = com.artifactsmmo.engine.progression.ProgressionPlanner().plan(snapshot, configs.progression()).goals
+        val slices = goals.joinToString(",") { """{"goalId":"${it.id}","character":"crafter","previewCapturedAtMillis":1000,"maxActions":10,"acknowledgeExecution":true}""" }
+        assertEquals(HttpStatusCode.Unauthorized, client.post("/api/progression/execution/campaigns/approve").status)
+        assertEquals(HttpStatusCode.BadRequest, c.post("/api/progression/execution/campaigns/approve") {
+            contentType(ContentType.Application.Json); setBody("""{"slices":[$slices],"maxActions":15}""")
+        }.status)
+        val oldRows = rows.size
+        val multi = c.post("/api/progression/execution/campaigns/approve") {
+            contentType(ContentType.Application.Json); setBody("""{"slices":[$slices],"maxActions":15,"acknowledgeExecution":true}""")
+        }
+        assertEquals(HttpStatusCode.OK, multi.status, multi.bodyAsText())
+        val campaign = service.state().campaigns.single()
+        assertEquals(oldRows, rows.size, "paused campaign approval only persists frozen intent")
+        assertEquals(HttpStatusCode.BadRequest, c.post("/api/progression/execution/${campaign.runIds.first()}/resume").status)
+        assertEquals(HttpStatusCode.OK, c.get("/api/progression/execution").status)
+        assertEquals(oldRows, rows.size, "GET cannot schedule")
+        assertEquals(HttpStatusCode.OK, c.post("/api/progression/execution/campaigns/${campaign.id}/resume").status)
+        service.tick()
+        val active = service.state().runs.single { it.id == service.state().campaigns.single().activeRunId }
+        assertTrue(service.allowed(rows.getValue(active.taskId!!)))
+        assertEquals(HttpStatusCode.OK, c.post("/api/progression/execution/campaigns/${campaign.id}/pause").status)
+        assertFalse(service.allowed(rows.getValue(active.taskId!!)))
+        assertEquals(HttpStatusCode.OK, c.post("/api/progression/execution/campaigns/${campaign.id}/resume").status)
+        assertTrue(service.allowed(rows.getValue(active.taskId!!)))
+        assertEquals(HttpStatusCode.OK, c.post("/api/progression/execution/campaigns/${campaign.id}/stop").status)
+        assertEquals(TaskStatus.CANCELLED, rows.getValue(active.taskId!!).status)
+        assertEquals(oldRows + 1, rows.size)
     }
 
     @Test fun `progression requires auth and saving preview policy never touches queue or workers`() = testApplication {

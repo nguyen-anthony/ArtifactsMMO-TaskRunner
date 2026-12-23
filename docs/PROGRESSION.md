@@ -1,6 +1,6 @@
 # Achievement progression campaign
 
-## Implemented milestones: dry-run planning, bounded execution, specialist training and coordinated helpers
+## Implemented milestones: previews, bounded execution, training, helpers and finite multi-goal scheduling
 
 Branch: `feature/achievement-progression`, based on `redesign-queue-infrastructure`.
 
@@ -220,6 +220,69 @@ approve again after reviewing fresh state. No automatic enqueue retry can create
 duplicate seasonal work. Normal task preemption/restart retains the same task/run
 identity; execution does not rely on the worker's approximate display counters.
 
+### Approval-gated multi-goal scheduling
+
+The execution form can also assemble **2–5 distinct objective slices** into one
+finite campaign. Configure each selection (including its named character, training
+recipe/cap, helpers/quotas, progress increment and local action cap), then **Add
+reviewed selection to campaign**. Review every listed selection, set the shared
+campaign cap, acknowledge and **Approve listed campaign, paused**. Each selection's
+reviewed preview must still be less than two minutes old; refreshing does not silently
+renew older selections. Remove and re-add any expired selection.
+
+- Approval persists frozen intent only. Explicit whole-campaign **Resume** permits
+  the engine-owned scheduler to select slices, and permits their normal workers to
+  perform game actions. Opening/refreshing execution status never schedules work.
+- There is still only one live approval account-wide: a standalone slice or a
+  multi-goal campaign, never both. Scheduler-owned slices reject individual
+  pause/resume/stop requests; use the whole-campaign controls.
+- One slice (plus its explicitly approved helpers) may run at a time. Remaining
+  slices have no queue rows or live material claims. All task links from the previous
+  slice must finalize before another slice starts, including when a process restarts
+  between durable slice completion and queue completion.
+- Before each handoff, capture fresh official progress, roster, bank and queue state.
+  Skip any frozen slice target already satisfied elsewhere, without producing items.
+  A slice target is a fixed progress increment, **not** necessarily the whole achievement.
+- Rank only the frozen choices: prefer already-unlocked work, then the smaller
+  missing-input bill from current physical stock, then fewer helpers, with a stable
+  goal-ID tie-break. Characters and specialist roles are never selected/reassigned
+  automatically. Inputs are re-billed serially, so an initial shared bank stack cannot
+  fund multiple slices after it has actually been consumed. Future outputs are not stock.
+  This is readiness ranking, not a global XP/time optimizer or a recipe-ladder planner.
+- Wait on related existing production/consumers rather than replacing/cancelling
+  user work. If all slices remain blocked for **12 scheduling checks**, fail for review.
+  The counter persists across restarts and is not reset on Resume. The scheduler checks
+  every 30 seconds; active slices retain normal worker priorities and checkpoint preemption.
+- Campaign cap: **1–1000 total action attempts**, no greater than the sum of local
+  slice caps (each 1–200). Every specialist/helper primitive atomically debits both
+  the slice and campaign records in the same persisted document before dispatch.
+  At activation the local cap is additionally clipped to the remaining campaign cap.
+  Pausing, handoffs, failed/lost responses and restarts never refund or renew attempts.
+  All slices expire together **six hours** after campaign approval.
+- One failed/exhausted/cancelled/orphaned slice stops the entire campaign. No replacement
+  slices, enqueue retries, helper reassignment, extra goals, new recipes or budget
+  replenishment follow. Three unchanged action observations/unchanged training crafts
+  retain their existing slice-level stopping rules. Whole-campaign Pause and Stop gate
+  every future slice and action; an already-authorized in-flight action may finish.
+- Enqueue uses a durable started-slice marker **before** queue insertion. Interrupted
+  linking remains non-executable and is never retried automatically. Inspect specific
+  orphan rows; do not reset the queue. An interrupted, fully linked but still paused
+  slice requires review/Resume rather than silently gaining authority.
+- Helper quotas remain fixed. If a not-yet-started slice's quotas no longer equal its
+  fresh missing-input bill (including because training became unnecessary or materials
+  appeared), stop for review instead of producing redundant output or rewriting the
+  approved jobs. Earlier goals therefore cannot silently change later helper contracts.
+- Running campaigns resume scheduling after restart with their original task IDs,
+  targets, budgets and expiry. Paused campaigns stay paused. Version/season changes,
+  incomplete queue coverage and failed reconciliation stop conservatively.
+
+The shared campaign record and `CampaignRun.campaignId` live alongside the last 20
+slice records in `progression_execution/default`; old documents default to no
+scheduler authority. Campaign history is retained only while all of its slice records
+are retained. Generic task/config APIs still cannot create or edit these approvals.
+All previous action exclusions remain unchanged: **no purchases, combat, paid travel,
+conditional routes, destructive cleanup or automatic full-season authority**.
+
 The campaign now persists a **bounded remaining material bill**, not an entire
 season budget. It includes the maximum remaining approved training crafts and
 root achievement crafts. Recursive ingredient branches share one stock pool;
@@ -338,6 +401,8 @@ Sources: [live API](https://api.artifactsmmo.com/),
 - `ProgressionWorkContext.kt`: read-only queue interpretation and related-work links.
 - `ProgressionPlanDetails.kt`: bounded material bills, dependency chains and daily candidates.
 - `CampaignController.kt`: durable approval, task linkage, budgets, pause/resume/stop.
+- `CampaignScheduling.kt` / `CampaignScheduler.kt`: pure fixed-choice readiness ranking
+  and engine-owned periodic handoff checks; no game-action dispatch in the scheduler.
 - `CampaignExecutor.kt` / `SafeCampaignOps.kt`: worker-integrated, single-action,
   objective-aware execution with no unrestricted legacy crafting/navigation fallback.
 - `CampaignMaterials.kt` / `CampaignCommitments.kt`: bounded recursive batch bills,
@@ -363,9 +428,14 @@ API:
 | POST | `/api/progression/execution/{id}/resume` | Enable only this approved bounded slice |
 | POST | `/api/progression/execution/{id}/pause` | Persist pause, including when engine is down |
 | POST | `/api/progression/execution/{id}/stop` | Revoke approval; cancel only its linked task |
+| POST | `/api/progression/execution/campaigns/approve` | Acknowledge and persist 2–5 frozen slices, paused; no enqueue |
+| POST | `/api/progression/execution/campaigns/{id}/resume` | Permit bounded scheduling and execution for this fixed set |
+| POST | `/api/progression/execution/campaigns/{id}/pause` | Pause every slice and future handoff, including when engine is down |
+| POST | `/api/progression/execution/campaigns/{id}/stop` | Revoke remaining goals; cancel only exactly linked owned tasks |
 
-No background campaign producer is started. Explicit approvals run through the
-existing worker pool. An enabled page open can refresh a snapshot
+The background scheduler is inert without an explicitly approved and resumed
+multi-goal campaign. Explicit slices run through the existing worker pool.
+An enabled page open can refresh a snapshot
 older than ten minutes. Explicit refreshes are limited to one attempt per minute,
 including failures. Concurrent requests share one service mutex. Static item,
 resource, monster, achievement, event and NPC catalogs are fetched in pages of 25 and cached
@@ -419,8 +489,8 @@ restart. Reopening rebuilds from game state rather than replaying stale proposal
 2. Extend bounded specialist training to approved recipe ladders/multiple prerequisite
    skills and validated conditional routes. Explicit material helpers and crew bills are
    now persistent; fully transactional ownership for every legacy consumer remains future work.
-3. Expand from individual approvals to a tested multi-goal progression policy that
-   works for fresh accounts and resumes mid-season without increasing authority silently.
+3. Extend the finite multi-goal scheduler only after acceptance: richer dependency
+   ranking and explicitly approved recipe ladders, without silently increasing authority.
 4. Add useful gear/XP routes, cook/alchemist supply demand and approved shared spending.
 5. Add demand-aware active-event reconciliation, safe dynamic parties and raid quotas.
 6. Implement exact use/NPC cleanup and campaign-owned completion shutdown.
@@ -440,6 +510,14 @@ Use ordinary unit/mock tests, not `:engine:integrationTest`, for this milestone:
 ```
 
 From `web/`, use `npm run check` and `npm run build`. No new dependencies are required.
+Scheduler tests include a three-objective mocked-HTTP campaign with helpers and
+specialist training, serialized handoffs, restart checkpoints, fresh external-credit
+skips, consumed shared stock, concurrent durable budget debits, orphan enqueue
+interruption, bounded existing-work waits, authorization/API gates and whole-campaign
+pause/stop. No development test enables a live engine or performs real account actions.
+Docker-backed database integration tests and a deployed preview plus a separately
+selected tiny live slice remain required acceptance work; offline success is not
+account acceptance or authorization to deploy/execute.
 Coverage includes mid-season levels, unknown progress, recipe yields, overlap,
 roles/exclusions, event waits, empty banks, shared ingredients, refresh failure and
 throttling, authentication, and proving previews do not touch queue/worker operations.
