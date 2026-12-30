@@ -82,7 +82,10 @@ class LegacyExecutors(
                 ctx.state.prepared = true
                 return
             }
-            if (ctx.state.prepared) return
+            if (ctx.state.prepared) {
+                (legacy(ctx) as? TaskType.Fight)?.let { restoreFightGear(ctx, it) }
+                return
+            }
             when (val task = legacy(ctx)) {
                 is TaskType.Fight -> {
                     // Equip plan chosen in the UI; best-effort like the old runner.
@@ -105,6 +108,7 @@ class LegacyExecutors(
                         ctx.status("Planned gear not fully available — re-optimizing...")
                         optimizeFightAtStart(ctx, task)
                     }
+                    snapshotFightGear(ctx)
                 }
                 is TaskType.EventFight -> runCatching {
                     if (task.equipActions.isNotEmpty()) {
@@ -121,6 +125,42 @@ class LegacyExecutors(
                 else -> Unit
             }
             ctx.state.prepared = true
+        }
+
+        /** Remember the full loadout this fight runs with (see [FightGearRestore]). */
+        private suspend fun snapshotFightGear(ctx: ExecContext) {
+            runCatching {
+                val char = helper.refreshCharacter(ctx.character)
+                ctx.state.fightGear = FightGearRestore.snapshot(char, helper::getEquippedInSlot)
+            }.onFailure { rethrowCancellation(it) }
+        }
+
+        /**
+         * Resume of a prepared, UI-planned fight: another task (e.g. an event fight) may have
+         * swapped gear meanwhile. Re-equip the full prepared loadout; if items are gone (or no
+         * snapshot exists), re-optimize. Best-effort.
+         */
+        private suspend fun restoreFightGear(ctx: ExecContext, task: TaskType.Fight) {
+            runCatching {
+                val char = helper.refreshCharacter(ctx.character)
+                val target = ctx.state.fightGear
+                if (target.isEmpty()) {
+                    if (planApplied(char, task.equipActions)) return@runCatching
+                    ctx.status("Gear changed since this fight started — re-optimizing...")
+                    optimizeFightAtStart(ctx, task)
+                    snapshotFightGear(ctx)
+                    return@runCatching
+                }
+                val actions = FightGearRestore.restoreActions(FightGearRestore.snapshot(char, helper::getEquippedInSlot), target)
+                if (actions.isEmpty()) return@runCatching
+                ctx.status("Restoring ${actions.size} gear slot(s) for ${task.monsterName}...")
+                val after = helper.retrieveAndEquipItems(ctx.character, actions)
+                if (FightGearRestore.restoreActions(FightGearRestore.snapshot(after, helper::getEquippedInSlot), target).isNotEmpty()) {
+                    ctx.status("Prepared gear no longer available — re-optimizing...")
+                    optimizeFightAtStart(ctx, task)
+                    snapshotFightGear(ctx)
+                }
+            }.onFailure { rethrowCancellation(it); ctx.status("Gear restore error: ${it.message}") }
         }
 
         /** Every planned item is equipped somewhere (ring/artifact slots may be realigned). */
@@ -181,7 +221,8 @@ class LegacyExecutors(
                 val goal = when (task) {
                     is TaskType.Gather -> StatGearOptimizer.gatheringGoal(char, helper, task.skill, task.resourceCode, requested = task.gearFocus)
                     is TaskType.EventGather -> StatGearOptimizer.gatheringGoal(char, helper, task.skill, task.resourceCode)
-                    is TaskType.Craft -> StatGearOptimizer.Goal.crafting(task.skill)
+                    is TaskType.Craft -> StatGearOptimizer.Goal.crafting(
+                        task.skill, com.artifactsmmo.client.utils.CharacterUtils.getSkillLevel(char, task.skill) ?: 0)
                     else -> return@runCatching
                 }
                 val actions = StatGearOptimizer.planFor(char, helper, helper.completedAchievements, goal)

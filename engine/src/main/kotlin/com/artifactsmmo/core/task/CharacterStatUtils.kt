@@ -2,6 +2,13 @@ package com.artifactsmmo.core.task
 
 import com.artifactsmmo.client.models.Character
 import com.artifactsmmo.client.models.Item
+import com.artifactsmmo.client.models.StorageEffect
+
+/** Rune effect: restores this % of max HP every 3 of the character's turns. */
+const val HEALING_EFFECT = "healing"
+
+/** Self-heal % from equipped gear (healing_rune 5, greater_healing_rune 8). */
+val Character.selfHealing: Int get() = effects.filter { it.code == HEALING_EFFECT }.sumOf { it.value }
 
 /**
  * Returns a copy of this [Character] with stats modified by removing [removedItem]'s
@@ -65,7 +72,17 @@ fun Character.applyItemDelta(removedItem: Item?, addedItem: Item?): Character {
     removedItem?.let { applyEffects(it, -1) }
     addedItem?.let   { applyEffects(it, +1) }
 
+    // Rune self-heal lives in the character's effect list (see [Character.selfHealing]).
+    fun healingOf(item: Item?) = item?.effects?.filter { it.code == HEALING_EFFECT }?.sumOf { it.value } ?: 0
+    val healingDelta = healingOf(addedItem) - healingOf(removedItem)
+    val effects = if (healingDelta == 0) this.effects else {
+        val healing = selfHealing + healingDelta
+        this.effects.filter { it.code != HEALING_EFFECT } +
+            listOfNotNull(if (healing > 0) StorageEffect(HEALING_EFFECT, healing) else null)
+    }
+
     return this.copy(
+        effects           = effects,
         maxHp             = maxHp,
         attackFire        = attackFire,
         attackEarth       = attackEarth,

@@ -81,6 +81,7 @@ export interface TaskEvent { id: number; taskId: number; character?: string; kin
 export interface RunState {
   prepared: boolean; gathers: number; fightsWon: number; fightsLost: number; crafted: number
   recycled: number; bankTrips: number; tasksCompleted: number; consecutiveDeaths: number
+  fightGear?: Record<string, string>
 }
 
 export interface WorkerStatus {

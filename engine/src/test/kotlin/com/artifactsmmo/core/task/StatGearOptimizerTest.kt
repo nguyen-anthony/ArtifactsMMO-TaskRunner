@@ -70,6 +70,17 @@ class StatGearOptimizerTest {
     }
 
     @Test
+    fun maxedCraftSkillSkipsWisdomButKeepsSpeed() {
+        val maxed = StatGearOptimizer.Goal.crafting("cooking", skillLevel = 50)
+        val wiseBoots = item("wise_boots", "boots", prospecting = 0, wisdom = 10)
+        assertTrue(plan(maxed, listOf(wiseBoots), bank = mapOf("wise_boots" to 1)).isEmpty())
+        assertEquals(listOf(ActionHelper.EquipAction("artifact1", "altar_doll", "bank")),
+            plan(maxed, listOf(wiseBoots, altarDoll), bank = mapOf("wise_boots" to 1, "altar_doll" to 1)))
+        assertEquals(1, plan(StatGearOptimizer.Goal.crafting("cooking", skillLevel = 49), listOf(wiseBoots),
+            bank = mapOf("wise_boots" to 1)).size)
+    }
+
+    @Test
     fun neverTouchesWeaponSlot() {
         assertTrue(StatGearOptimizer.STAT_SLOTS.none { it.slot == "weapon" })
     }

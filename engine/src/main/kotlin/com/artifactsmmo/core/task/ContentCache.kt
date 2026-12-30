@@ -289,6 +289,17 @@ class ContentCache(private val contentService: ContentService) {
             .mapNotNullTo(HashSet()) { it.interactions.content?.code }
     }
 
+    /** Tiles of [contentType] reachable from [from] by walking and [gateAllowed] transitions (empty without a graph). */
+    fun reachableTilesWithContent(
+        from: TilePos,
+        contentType: String,
+        gateAllowed: (List<Condition>) -> Boolean = ::achievementGateAllowed,
+    ): List<MapInfo> {
+        val planner = routePlanner ?: return emptyList()
+        val reachable = planner.reachableTiles(from, gateAllowed)
+        return allMaps.filter { it.interactions.content?.type == contentType && it.pos in reachable }
+    }
+
     fun findNearestBank(char: Character): MapInfo? = findNearest(char, "bank", layer = null)
 
     /** Look up a tile by its map_id. Used by [TeleportAdvisor] to resolve potion destinations. */

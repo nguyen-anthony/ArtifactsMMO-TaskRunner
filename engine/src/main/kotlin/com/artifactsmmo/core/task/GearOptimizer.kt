@@ -99,7 +99,7 @@ class GearOptimizer(
         const val DROP_FOCUS_RELATIVE_TOLERANCE = 0.02
         /** Monster HP left in lost fights: differences below 2% of its max HP are noise. */
         const val LOSS_MONSTER_HP_EPSILON = 0.02
-        const val OPTIMIZER_VERSION = "loadout-beam-v5"
+        const val OPTIMIZER_VERSION = "loadout-beam-v6"
         /** Combat XP is 0 once the character is this many levels above the monster (API docs). */
         const val NO_XP_LEVEL_GAP = 10
         const val MAX_COMBAT_LEVEL = 50
@@ -164,14 +164,19 @@ class GearOptimizer(
             val hitsToKill = kotlin.math.ceil(killTurns).coerceAtLeast(1.0)
             val monsterHits = if (playerFirst) hitsToKill - 1 else hitsToKill
             val turns = hitsToKill + monsterHits
-            val hpLost = monsterHits * expectedIncoming
+            // Rune self-heal: healing% of max HP every 3 of our turns.
+            val healPerCast = stats.maxHp * stats.selfHealing / 100.0
+            val healed = kotlin.math.floor(hitsToKill / 3.0) * healPerCast
+            val hpLost = (monsterHits * expectedIncoming - healed).coerceAtLeast(0.0)
+            val effectiveSurvivalTurns = if (healPerCast <= 0.0) survivalTurns
+                else stats.maxHp / (expectedIncoming - healPerCast / 3.0).coerceAtLeast(1.0)
             val hpLostFraction = hpLost / stats.maxHp.coerceAtLeast(1)
             val safe = hpLostFraction <= SAFE_HP_LOSS_FRACTION && turns <= MAX_FIGHT_TURNS
             val cycle = cycleSeconds(turns, stats.haste, hpLostFraction, stats.maxHp, foodAvailable)
             return LoadoutHeuristic(
-                combatRatio = survivalTurns / killTurns.coerceAtLeast(1.0),
+                combatRatio = effectiveSurvivalTurns / killTurns.coerceAtLeast(1.0),
                 expectedDamage = expectedDamage,
-                effectiveHp = survivalTurns,
+                effectiveHp = effectiveSurvivalTurns,
                 initiativeAdvantage = stats.initiative - monster.initiative,
                 utilityStats = stats.prospecting + stats.wisdom,
                 safe = safe,

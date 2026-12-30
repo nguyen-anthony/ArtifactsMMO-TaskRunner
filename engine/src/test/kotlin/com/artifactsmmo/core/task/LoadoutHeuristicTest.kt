@@ -119,6 +119,32 @@ class LoadoutHeuristicTest {
         criticalStrike = 0, initiative = initiative, minGold = 0, maxGold = 0, drops = emptyList()
     )
 
+    @Test
+    fun runeSelfHealLowersHpLostSoAStrongerRuneRanksFaster() {
+        // 100 dmg vs 1200 HP = 12 hits -> 4 heals; monster hits 50 per turn.
+        val monster = monster(attackEarth = 50, hp = 1200)
+        val basic = rune("healing_rune", 5)
+        val greater = rune("greater_healing_rune", 8)
+        val withBasic = character(maxHp = 1000).applyItemDelta(null, basic)
+        val withGreater = withBasic.applyItemDelta(basic, greater)
+
+        assertEquals(5, withBasic.selfHealing)
+        assertEquals(8, withGreater.selfHealing)
+        val none = GearOptimizer.evaluateLoadout(character(maxHp = 1000), monster)
+        val b = GearOptimizer.evaluateLoadout(withBasic, monster)
+        val g = GearOptimizer.evaluateLoadout(withGreater, monster)
+        assertEquals(0.60, none.hpLostFraction, 1e-9)
+        assertEquals(0.40, b.hpLostFraction, 1e-9)   // 600 - 4 x 50
+        assertEquals(0.28, g.hpLostFraction, 1e-9)   // 600 - 4 x 80
+        assertTrue(g.cycleSeconds < b.cycleSeconds)
+        assertTrue(g.effectiveHp > b.effectiveHp)
+    }
+
+    private fun rune(code: String, healing: Int) = com.artifactsmmo.client.models.Item(
+        name = code, code = code, level = 20, type = "rune", subtype = "", description = "",
+        effects = listOf(com.artifactsmmo.client.models.SimpleEffect("healing", healing, "")), tradeable = true,
+    )
+
     private fun character(
         attackEarth: Int = 100,
         dmgEarth: Int = 0,

@@ -26,6 +26,8 @@ sealed class RealtimeMessage {
     data class RaidStarted(val raidCode: String) : RealtimeMessage()
     /** Minimal raid lifecycle notification. Only the raid code is required for cleanup. */
     data class RaidEnded(val raidCode: String) : RealtimeMessage()
+    /** The account unlocked an achievement (may open map tiles and teleport potions). */
+    data class AchievementUnlocked(val code: String) : RealtimeMessage()
     data object Unknown : RealtimeMessage()
 }
 

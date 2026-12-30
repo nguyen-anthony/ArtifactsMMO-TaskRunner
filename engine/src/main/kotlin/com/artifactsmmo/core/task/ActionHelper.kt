@@ -47,7 +47,7 @@ class ActionHelper(
 
     @Volatile private var lastAchievementRefreshMillis = 0L
 
-    /** Re-read the account's achievements (at most once per [minIntervalMillis]); true when the map changed. */
+    /** Re-read the account's achievements (at most once per [minIntervalMillis]); true when they changed. */
     suspend fun refreshAchievements(minIntervalMillis: Long = 5 * 60_000L): Boolean {
         val now = System.currentTimeMillis()
         if (now - lastAchievementRefreshMillis < minIntervalMillis) return false
@@ -55,9 +55,9 @@ class ActionHelper(
         val codes = runCatching {
             client.account.getCompletedAchievementCodes(client.account.getMyDetails().username)
         }.getOrNull() ?: return false
-        if (!contentCache.updateAchievements(codes)) return false
-        completedAchievements = codes
-        return true
+        val changed = codes != completedAchievements
+        completedAchievements = codes  // teleport potion conditions
+        return contentCache.updateAchievements(codes) || changed
     }
 
     /**
@@ -290,9 +290,13 @@ class ActionHelper(
                 )
             }
             val route = planNavigation(char, targetMap, bankTrip, unusablePotions)
-                ?: throw TransitionConditionUnsatisfiableException(
+            if (route == null) {
+                val escaped = escapeIfStranded(name, char)
+                if (escaped != null) { char = escaped; continue }
+                throw TransitionConditionUnsatisfiableException(
                     "No route from ${char.pos} to ${targetMap.pos} (missing key/achievement/gold for a required gate?)"
                 )
+            }
             if (route.steps.isNotEmpty()) println("[$name] Route: $route")
 
             var replan = false
@@ -330,7 +334,11 @@ class ActionHelper(
         var char = current
         if (getItemQuantity(char, step.code) <= 0) {
             val bank = bankTripRoute(char)?.target
-                ?: throw TransitionConditionUnsatisfiableException("Need ${step.code} from the bank, but no bank is reachable")
+            if (bank == null) {
+                // Stranded: respawn at spawn, then the caller re-plans from there.
+                return escapeIfStranded(name, char)
+                    ?: throw TransitionConditionUnsatisfiableException("Need ${step.code} from the bank, but no bank is reachable")
+            }
             char = navigateToTile(name, bank, bankTrip = true, depth = depth + 1)
             try {
                 val result = client.bank.withdrawItems(name, listOf(SimpleItem(step.code, 1)))
@@ -393,9 +401,66 @@ class ActionHelper(
      * keys, potions in inventory). Never needs the bank to reach the bank.
      */
     suspend fun navigateToBank(name: String, char: Character): Character {
-        val route = bankTripRoute(char) ?: throw IllegalStateException("No reachable bank from ${char.pos}")
+        val route = bankTripRoute(char)
+            ?: escapeIfStranded(name, char)?.let { bankTripRoute(it) }
+            ?: throw IllegalStateException("No reachable bank from ${char.pos}")
         return navigateToTile(name, route.target, bankTrip = true, depth = 0)
     }
+
+    /**
+     * Stranded = no bank reachable with what the character carries (e.g. on Sandwhisper Isle
+     * without 1000 gold for the gate or a teleport potion, and the isle bank locked). Losing a
+     * fight sends the character to spawn (0,0) with 1 HP, so deliberately lose to a reachable
+     * monster: the one it's least likely to beat (simulated); if even that is a likely win, fight
+     * without a weapon. Returns the respawned character, or null when not stranded.
+     */
+    suspend fun escapeIfStranded(name: String, current: Character): Character? {
+        if (!contentCache.hasRouteGraph || bankTripRoute(current) != null) return null
+        var char = current
+        println("[$name] Stranded at ${char.pos}: no bank reachable with carried gold/keys/potions — losing a fight to respawn at spawn")
+        val candidates = contentCache.reachableTilesWithContent(char.pos, "monster", carriedGates(char))
+            .mapNotNull { tile ->
+                val monster = tile.interactions.content?.code?.let { contentCache.getMonsterOrNull(it) }
+                if (monster == null || monster.type == "raid_boss") null else monster to tile
+            }
+            .distinctBy { it.first.code }
+            .sortedByDescending { it.first.level }
+            .take(ESCAPE_SIM_CANDIDATES)
+        if (candidates.isEmpty()) {
+            throw TransitionConditionUnsatisfiableException("Stranded at ${char.pos}: no bank or monster reachable")
+        }
+        val (monster, tile, winChance) = candidates.map { (m, t) ->
+            val sim = runCatching { simulateFight(name, m.code, 20) }.getOrNull()
+            val chance = sim?.takeIf { it.wins + it.losses > 0 }?.let { it.wins.toDouble() / (it.wins + it.losses) } ?: 1.0
+            Triple(m, t, chance)
+        }.minBy { it.third }
+        if (!isAt(char, tile.x, tile.y) || char.layer != tile.layer) {
+            char = navigateToTile(name, tile, bankTrip = true, depth = MAX_NAV_DEPTH)
+        }
+        if (winChance > ESCAPE_MAX_WIN_CHANCE && char.weaponSlot.isNotEmpty() && freeSlots(char) >= 2) {
+            println("[$name] Escape: ${monster.code} win chance ${(winChance * 100).toInt()}% — unequipping ${char.weaponSlot} to lose")
+            char = unequip(name, "weapon")
+        }
+        repeat(ESCAPE_MAX_FIGHTS) {
+            if (freeSlots(char) < 1) {
+                throw TransitionConditionUnsatisfiableException("Stranded at ${char.pos}: inventory full, can't fight to respawn")
+            }
+            println("[$name] Escape: fighting ${monster.code} to respawn at spawn")
+            val result = fight(name)
+            char = result.characters.firstOrNull { it.name == name } ?: refreshCharacter(name)
+            if (bankTripRoute(char) != null) {
+                println("[$name] Escape: respawned at ${char.pos}")
+                return char
+            }
+        }
+        throw TransitionConditionUnsatisfiableException("Stranded at ${char.pos}: still no bank after $ESCAPE_MAX_FIGHTS escape fights")
+    }
+
+    private fun freeSlots(char: Character): Int = char.inventory.count { it.code.isEmpty() || it.quantity == 0 }
+
+    private val ESCAPE_SIM_CANDIDATES = 4
+    private val ESCAPE_MAX_WIN_CHANCE = 0.5
+    private val ESCAPE_MAX_FIGHTS = 3
 
     /** Max nesting of bank trips inside navigation (withdraw gold/key/potion → go on). */
     private val MAX_NAV_DEPTH = 2

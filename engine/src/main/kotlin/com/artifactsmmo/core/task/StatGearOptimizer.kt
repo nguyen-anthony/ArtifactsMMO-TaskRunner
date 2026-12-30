@@ -33,8 +33,14 @@ object StatGearOptimizer {
             fun gathering(skill: String, focus: Focus) =
                 Goal("gathering (${focus.name.lowercase()})", setOf("${skill}_gathering"), focus.stats)
 
-            /** Only wisdom affects crafting XP; prospecting does nothing here. */
-            fun crafting(skill: String) = Goal("crafting", setOf("${skill}_crafting"), listOf("wisdom"))
+            /**
+             * Only wisdom affects crafting XP (prospecting does nothing here), and only while the
+             * skill can still level: at [MAX_SKILL_LEVEL] just the cooldown reduction counts, so a
+             * maxed crafter isn't swapped into wisdom gear for nothing.
+             */
+            fun crafting(skill: String, skillLevel: Int = 0) =
+                if (skillLevel >= MAX_SKILL_LEVEL) Goal("crafting (speed only)", setOf("${skill}_crafting"), emptyList())
+                else Goal("crafting", setOf("${skill}_crafting"), listOf("wisdom"))
         }
     }
 

@@ -38,7 +38,7 @@ class CoopOptimizer(
 ) {
 
     /** Rune candidate category — used for role-based rune priority ordering. */
-    private enum class RuneCategory {
+    internal enum class RuneCategory {
         /** Rune that heals the equipped character (self-restore effect). */
         SELF_HEAL,
         /** Rune that heals allies / emits a healing aura (splash/aura restore effect). */
@@ -135,6 +135,35 @@ class CoopOptimizer(
     }
 
     companion object {
+        /**
+         * Classify a rune item by its combat effects, used for role-based rune selection.
+         * Heal runes can be both: greater_healing_rune (healing 8 + healing_aura 12) is
+         * SELF_HEAL and AURA_HEAL, so it beats healing_rune and healing_aura_rune for either role.
+         *  - "healing"/"restore" effect on self → SELF_HEAL
+         *  - "healing_aura" or other "aura" effect → AURA_HEAL
+         *  - otherwise: direct damage boost → DAMAGE, resistance/HP → DEFENSIVE, else OTHER
+         */
+        internal fun classifyRune(item: Item): Set<RuneCategory> {
+            val codes = item.effects.map { it.code }.toSet()
+            val heal = buildSet {
+                if ("healing" in codes || "restore" in codes) add(RuneCategory.SELF_HEAL)
+                if (codes.any { it.contains("aura") }) add(RuneCategory.AURA_HEAL)
+            }
+            if (heal.isNotEmpty()) return heal
+            return setOf(when {
+                codes.any { it.startsWith("boost_dmg") || it.startsWith("attack_") || it == "dmg" } -> RuneCategory.DAMAGE
+                codes.any { it.startsWith("res_") || it == "hp" || it.startsWith("boost_res_") || it == "boost_hp" } -> RuneCategory.DEFENSIVE
+                else -> RuneCategory.OTHER
+            })
+        }
+
+        /** Strength of [item] within [category]: the heal % that category is about (0 otherwise). */
+        internal fun runeCategoryValue(item: Item, category: RuneCategory): Int = when (category) {
+            RuneCategory.SELF_HEAL -> item.effects.filter { it.code == "healing" || it.code == "restore" }.sumOf { it.value }
+            RuneCategory.AURA_HEAL -> item.effects.filter { it.code.contains("aura") }.sumOf { it.value }
+            else -> 0
+        }
+
         const val COOP_SIM_ITERATIONS = 100
         const val UTILITY_MAX_QUANTITY = 100
         /**
@@ -1583,28 +1612,6 @@ class CoopOptimizer(
 
     // ── Rune helpers ───────────────────────────────────────────────────
 
-    /**
-     * Classify a rune item by its primary combat effect, used for role-based rune selection.
-     *
-     * Priority of classification (first match wins):
-     *  - Any "restore" effect on self → SELF_HEAL
-     *  - Any "splash_restore" or "aura" healing effect → AURA_HEAL
-     *  - Any direct damage boost effect → DAMAGE
-     *  - Any resistance/HP effect → DEFENSIVE
-     *  - Anything else → OTHER
-     */
-    private fun classifyRune(item: Item): RuneCategory {
-        val codes = item.effects.map { it.code }.toSet()
-        return when {
-            // Self-heal: restores HP to the caster only (e.g. healing_rune — effect "healing")
-            "healing" in codes || "restore" in codes -> RuneCategory.SELF_HEAL
-            // Aura-heal: heals allies but NOT the caster (e.g. healing_aura_rune — effect "healing_aura")
-            "healing_aura" in codes || codes.any { it.contains("aura") } -> RuneCategory.AURA_HEAL
-            codes.any { it.startsWith("boost_dmg") || it.startsWith("attack_") || it == "dmg" } -> RuneCategory.DAMAGE
-            codes.any { it.startsWith("res_") || it == "hp" || it.startsWith("boost_res_") || it == "boost_hp" } -> RuneCategory.DEFENSIVE
-            else -> RuneCategory.OTHER
-        }
-    }
 
     /**
      * Pick the best rune for [char] playing [role] from the character's owned rune items.
@@ -1677,14 +1684,13 @@ class CoopOptimizer(
         )
         val order = if (role == Role.TANK) tankOrder else supportOrder
 
-        val byCategory = candidates.groupBy { classifyRune(it.item) }
-
         for (category in order) {
-            val pool = byCategory[category] ?: continue
+            val pool = candidates.filter { category in classifyRune(it.item) }
+            if (pool.isEmpty()) continue
             val best = pool.sortedWith(
-                compareByDescending<ActionHelper.EquipmentOption> {
-                    scoreItem(it.item, "rune", bossDmg, bossRes, role)
-                }.thenByDescending { it.item.level }.thenBy { it.item.code }
+                compareByDescending<ActionHelper.EquipmentOption> { runeCategoryValue(it.item, category) }
+                    .thenByDescending { scoreItem(it.item, "rune", bossDmg, bossRes, role) }
+                    .thenByDescending { it.item.level }.thenBy { it.item.code }
             ).firstOrNull()
             if (best != null) return best
         }

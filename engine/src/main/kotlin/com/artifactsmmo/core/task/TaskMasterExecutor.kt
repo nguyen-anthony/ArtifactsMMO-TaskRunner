@@ -732,7 +732,9 @@ class TaskMasterExecutor(
             ?: return StepResult.Error("No $craftSkill workshop found")
 
         // ── Speed/wisdom gear for this crafting skill (see StatGearOptimizer) ──
-        char = ensureStatGear(characterName, char, onStatus) { StatGearOptimizer.Goal.crafting(craftSkill) }
+        char = ensureStatGear(characterName, char, onStatus) {
+            StatGearOptimizer.Goal.crafting(craftSkill, CharacterUtils.getSkillLevel(char, craftSkill) ?: 0)
+        }
 
         // ── Crafting tool (cooking): the stat-gear pass skips the weapon slot. Any bank tool was
         // fetched during the gather batch's bank trip, so only inventory tools are considered. ──

@@ -186,6 +186,11 @@ class WebSocketManager(
                 }
                 "raid_started" -> RealtimeMessage.RaidStarted(extractRaidCode(dataObj))
                 "raid_ended" -> RealtimeMessage.RaidEnded(extractRaidCode(dataObj))
+                "achievement_unlocked" -> RealtimeMessage.AchievementUnlocked(
+                    dataObj?.get("code")?.jsonPrimitive?.content
+                        ?: dataObj?.get("achievement")?.jsonObject?.get("code")?.jsonPrimitive?.content
+                        ?: ""
+                )
                 else -> RealtimeMessage.Unknown
             }
         } catch (e: Exception) {

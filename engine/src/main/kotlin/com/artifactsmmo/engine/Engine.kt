@@ -306,6 +306,8 @@ class Engine(
         events.start(scope)
         RaidTaskProducer(queue, configs, { client.raids.getRaids().data }, LegacyRaidPlanner(coop),
             webSocket.messages, log = log, reserver = bankState).start(scope)
+        com.artifactsmmo.engine.realtime.AchievementWatcher(webSocket.messages,
+            refresh = { helper.refreshAchievements(minIntervalMillis = 0) }, log = log).start(scope)
         ScheduleRunner(schedules, queue, log = log).start(scope)
         CampaignScheduler(campaign, log).start(scope)
         OfferingTaskProducer(queue, configs, { characters }, log = log).start(scope)

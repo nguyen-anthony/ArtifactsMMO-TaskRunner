@@ -21,6 +21,8 @@ data class RunState(
     var bankTrips: Int = 0,
     var tasksCompleted: Int = 0,
     var consecutiveDeaths: Int = 0,
+    /** Fight tasks: the full gear (slot -> item) worn once prepared; restored on resume. */
+    var fightGear: Map<String, String> = emptyMap(),
 )
 
 /** Everything an executor needs for one step. */

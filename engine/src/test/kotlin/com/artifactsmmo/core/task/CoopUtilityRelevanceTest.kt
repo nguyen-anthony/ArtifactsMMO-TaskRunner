@@ -72,4 +72,22 @@ class CoopUtilityRelevanceTest {
         name = code, code = code, level = 1, type = "utility", subtype = "potion", description = "",
         effects = effects.map { SimpleEffect(it.first, it.second, "") }, tradeable = true
     )
+
+    @Test
+    fun greaterHealingRuneCountsAsBothSelfAndAuraHealAndOutranksTheBasicRunes() {
+        val basic = rune("healing_rune", "healing" to 5)
+        val aura = rune("healing_aura_rune", "healing_aura" to 10)
+        val greater = rune("greater_healing_rune", "healing_aura" to 12, "healing" to 8)
+        val self = CoopOptimizer.RuneCategory.SELF_HEAL
+        val allies = CoopOptimizer.RuneCategory.AURA_HEAL
+
+        assertEquals(setOf(self, allies), CoopOptimizer.classifyRune(greater))
+        assertEquals(setOf(self), CoopOptimizer.classifyRune(basic))
+        assertEquals(setOf(allies), CoopOptimizer.classifyRune(aura))
+        assertTrue(CoopOptimizer.runeCategoryValue(greater, self) > CoopOptimizer.runeCategoryValue(basic, self))
+        assertTrue(CoopOptimizer.runeCategoryValue(greater, allies) > CoopOptimizer.runeCategoryValue(aura, allies))
+    }
+
+    private fun rune(code: String, vararg effects: Pair<String, Int>) =
+        potion(code, *effects).copy(type = "rune", subtype = "", level = 20)
 }
