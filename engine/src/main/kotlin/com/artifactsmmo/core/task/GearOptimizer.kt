@@ -1050,8 +1050,11 @@ class GearOptimizer(
     }
 
     /** Bank stock a plan for [char] may use: [bank] if given, else the reservation-aware view. */
-    private fun bankView(char: Character, bank: Map<String, Int>?): Map<String, Int> =
-        bank ?: helper.bankState.availableFor(char.name)
+    private fun bankView(char: Character, bank: Map<String, Int>?): Map<String, Int> {
+        val view = bank ?: helper.bankState.availableFor(char.name)
+        val hidden = helper.sharedGearHiddenFor(char.name, view)
+        return if (hidden.isEmpty()) view else view - hidden
+    }
 
     private fun getOwnedQuantity(char: Character, code: String, bank: Map<String, Int>? = null): Int =
         helper.getItemQuantity(char, code) + (bankView(char, bank)[code] ?: 0) +

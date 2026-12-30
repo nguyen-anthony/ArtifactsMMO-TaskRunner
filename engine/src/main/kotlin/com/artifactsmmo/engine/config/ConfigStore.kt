@@ -9,6 +9,7 @@ import com.artifactsmmo.core.task.GeConfig
 import com.artifactsmmo.core.task.GearFocusConfig
 import com.artifactsmmo.core.task.OfferingConfig
 import com.artifactsmmo.core.task.RaidConfig
+import com.artifactsmmo.core.task.SharedGearConfig
 import com.artifactsmmo.core.task.TaskMasterConfig
 import com.artifactsmmo.core.task.ThresholdSettings
 import com.artifactsmmo.core.task.ToolKitConfig
@@ -41,6 +42,7 @@ object ConfigKinds {
     const val GE = "ge"
     const val TASK_MASTER = "task_master"
     const val DISCARD = "discard"
+    const val SHARED_GEAR = "shared_gear"
     const val PROGRESSION = "progression"
     const val PROGRESSION_EXECUTION = "progression_execution"
 }
@@ -119,6 +121,15 @@ class TypedConfigs(private val store: ConfigStore) {
 
     suspend fun putDiscard(c: DiscardConfig) =
         store.put(ConfigKinds.DISCARD, DiscardConfig.KEY, configJson.encodeToJsonElement(DiscardConfig.serializer(), c.sanitized()))
+
+    /** Shared combat gear (runes) settings; defaults when missing or unreadable. */
+    suspend fun sharedGear(): SharedGearConfig =
+        store.list(ConfigKinds.SHARED_GEAR)[SharedGearConfig.KEY]
+            ?.let { runCatching { configJson.decodeFromJsonElement(SharedGearConfig.serializer(), it) }.getOrNull() }
+            ?: SharedGearConfig()
+
+    suspend fun putSharedGear(c: SharedGearConfig) =
+        store.put(ConfigKinds.SHARED_GEAR, SharedGearConfig.KEY, configJson.encodeToJsonElement(SharedGearConfig.serializer(), c.sanitized()))
 
     /** Fight food settings; defaults when missing or unreadable. */
     suspend fun food(): FoodConfig =

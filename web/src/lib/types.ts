@@ -288,6 +288,14 @@ export interface GearFocusConfig { prospectFor: string[] }
 export interface TaskMasterConfig { skipItems: string[]; skipIngredients: boolean }
 /** Mirrors engine `DiscardConfig` (config kind `discard`): drops deleted instead of banked. */
 export interface DiscardConfig { items: string[]; fights: boolean; gathering: boolean }
+/** Mirrors engine `SharedGearConfig` (config kind `shared_gear`): scarce combat gear (runes) shared by priority. */
+export interface SharedGearConfig {
+  enabled: boolean
+  runes: boolean
+  items: string[]
+  priority: string[]
+  itemPriority: Record<string, string[]>
+}
 /** One item task the Task Master can hand out (GET /api/task-master-config/tasks). */
 export interface ItemTaskDef { code: string; level: number; skill: string | null; minQuantity: number; maxQuantity: number }
 /** Mirrors engine `FoodConfig` (config kind `food`, key `default`). maxFood 0 = no cap. */

@@ -18,6 +18,8 @@ import com.artifactsmmo.core.task.KnownLoadoutStore
 import com.artifactsmmo.core.task.MonsterProfileStore
 import com.artifactsmmo.core.task.NpcTrade
 import com.artifactsmmo.core.task.ResourceContent
+import com.artifactsmmo.core.task.SharedGear
+import com.artifactsmmo.core.task.SharedGearHolders
 import com.artifactsmmo.core.task.TaskLogger
 import com.artifactsmmo.core.task.TeleportPotionStore
 import com.artifactsmmo.core.task.ToolEffects
@@ -58,10 +60,14 @@ import com.artifactsmmo.engine.worker.LegacyOfferingOps
 import com.artifactsmmo.engine.worker.OfferingBoard
 import com.artifactsmmo.engine.worker.ToolKitSyncExecutor
 import com.artifactsmmo.engine.worker.GeExecutor
+import com.artifactsmmo.engine.worker.WorkerState
 import com.artifactsmmo.engine.worker.toolHolderOf
 import com.artifactsmmo.engine.worker.WorkerControl
 import com.artifactsmmo.engine.worker.WorkerPool
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 /**
  * Wires the whole game backend together (replaces the old TaskManager):
@@ -156,6 +162,46 @@ class Engine(
     /** Re-read the account drop discard list (on start and whenever it's saved). */
     suspend fun reloadDiscard() {
         helper.discardConfig = runCatching { configs.discard() }.getOrElse { helper.discardConfig }
+    }
+
+    /** Re-read the shared combat gear settings (on start and whenever they're saved). */
+    suspend fun reloadSharedGear() {
+        val config = runCatching { configs.sharedGear() }.getOrElse { helper.sharedGearConfig }
+        val runes = runCatching { contentCache.getItemsByType("rune").map { it.code } }.getOrDefault(emptyList())
+        helper.sharedGearCodes = SharedGear.codes(config, runes)
+        helper.sharedGearConfig = config
+        refreshSharedGearHolders()
+    }
+
+    /** Who holds which shared items (one GET /my/characters). */
+    suspend fun refreshSharedGearHolders() {
+        val codes = helper.sharedGearCodes
+        if (!helper.sharedGearConfig.enabled || codes.isEmpty()) return
+        runCatching {
+            val chars = client.characters.getMyCharacters()
+            helper.sharedGearHolders = SharedGearHolders(
+                held = chars.associate { c ->
+                    val equipped = listOf(
+                        c.weaponSlot, c.runeSlot, c.shieldSlot, c.helmetSlot, c.bodyArmorSlot, c.legArmorSlot,
+                        c.bootsSlot, c.ring1Slot, c.ring2Slot, c.amuletSlot, c.artifact1Slot, c.artifact2Slot, c.artifact3Slot,
+                    ).filter { it in codes }.groupingBy { it }.eachCount()
+                    val carried = c.inventory.filter { it.quantity > 0 && it.code in codes }
+                        .groupingBy { it.code }.fold(0) { acc, s -> acc + s.quantity }
+                    c.name to (equipped.keys + carried.keys).associateWith { (equipped[it] ?: 0) + (carried[it] ?: 0) }
+                },
+                monsterTaskers = chars.filter { it.taskType == "monsters" }.map { it.name }.toSet(),
+            )
+        }.onFailure { logger.log("Shared gear holder refresh failed: ${it.message}") }
+    }
+
+    /** Characters whose worker is running a fight (see [SharedGear.FIGHT_TASK_TYPES]). */
+    private fun activeFighters(): Set<String> {
+        if (!::pool.isInitialized) return emptySet()
+        val taskers = helper.sharedGearHolders.monsterTaskers
+        return pool.statuses.values.map { it.value }
+            .filter { it.state == WorkerState.RUNNING }
+            .filter { it.taskType in SharedGear.FIGHT_TASK_TYPES || (it.taskType == "task_master" && it.character in taskers) }
+            .map { it.character }.toSet()
     }
 
     /** Obsolete gear report; queues recycles when auto-recycle is on (every 10 minutes). */
@@ -257,6 +303,8 @@ class Engine(
         reloadFood()
         reloadTaskMaster()
         reloadDiscard()
+        helper.activeFighters = ::activeFighters
+        reloadSharedGear()
         MonsterProfileStore.load()
         TeleportPotionStore.load()
         characters = client.characters.getMyCharacters().map { it.name }
@@ -315,6 +363,12 @@ class Engine(
         cleanup.start(scope)
         thresholds.start(scope)
         geAuto.start(scope)
+        scope.launch {
+            while (isActive) {
+                delay(SHARED_GEAR_REFRESH_MILLIS)
+                refreshSharedGearHolders()
+            }
+        }
         pool.start(scope)
         webSocket.start()
     }
@@ -325,6 +379,7 @@ class Engine(
     }
 
     private companion object {
+        const val SHARED_GEAR_REFRESH_MILLIS = 2 * 60_000L
         val CLEANUP_SKILLS = listOf(
             "mining", "woodcutting", "fishing", "weaponcrafting", "gearcrafting", "jewelrycrafting", "cooking", "alchemy",
         )

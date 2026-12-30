@@ -5,6 +5,7 @@ import com.artifactsmmo.core.task.CleanupReport
 import com.artifactsmmo.core.task.DiscardConfig
 import com.artifactsmmo.core.task.FoodConfig
 import com.artifactsmmo.core.task.GearFocusConfig
+import com.artifactsmmo.core.task.SharedGearConfig
 import com.artifactsmmo.core.task.TaskMasterConfig
 import com.artifactsmmo.core.task.ToolKitConfig
 import com.artifactsmmo.core.task.ToolKitPlan
@@ -56,6 +57,15 @@ fun Route.toolKitRoutes(b: ApiBackend) {
             configs.putDiscard(call.receive<DiscardConfig>())
             b.engine?.reloadDiscard()
             call.respond(configs.discard())
+        }
+    }
+    /** Shared combat gear (runes) and fight priority (see SharedGear). */
+    route("/shared-gear-config") {
+        get { call.respond(configs.sharedGear()) }
+        put {
+            configs.putSharedGear(call.receive<SharedGearConfig>())
+            b.engine?.reloadSharedGear()
+            call.respond(configs.sharedGear())
         }
     }
     /** Task Master item tasks to cancel and re-roll (see TaskMasterConfig). */

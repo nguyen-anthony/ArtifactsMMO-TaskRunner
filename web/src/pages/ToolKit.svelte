@@ -8,7 +8,7 @@
   import { api } from '../lib/api'
   import { catalog } from '../lib/catalog'
   import { ago } from '../lib/format'
-  import { TOOL_SKILLS, type FoodConfig, type GearFocusConfig, type ItemTaskDef, type TaskMasterConfig, type ToolKitConfig, type ToolKitPlan } from '../lib/types'
+  import { TOOL_SKILLS, type FoodConfig, type GearFocusConfig, type ItemTaskDef, type SharedGearConfig, type TaskMasterConfig, type ToolKitConfig, type ToolKitPlan } from '../lib/types'
 
   let config = $state<ToolKitConfig | null>(null)
   let plan = $state<ToolKitPlan | null>(null)
@@ -62,6 +62,44 @@
       taskMaster = await api.saveTaskMasterConfig({ ...taskMaster, skipItems: skipText.split(/[\s,]+/).filter(Boolean) })
       skipText = taskMaster.skipItems.join('\n')
       taskMasterMessage = 'Saved.'
+    } catch (e: any) { error = e.message } finally { busy = false }
+  }
+
+  // Shared combat gear (runes): fight priority + items returned to the bank by gatherers/crafters.
+  let shared = $state<SharedGearConfig | null>(null)
+  let sharedItemsText = $state('')
+  let sharedOverrideCode = $state('')
+  let sharedMessage = $state('')
+  api.sharedGearConfig()
+    .then((s) => { shared = s; sharedItemsText = s.items.join('\n') })
+    .catch((e) => (error = e.message))
+
+  function addSharedOverride() {
+    const code = sharedOverrideCode.trim()
+    if (!shared || !code || shared.itemPriority[code]) return
+    shared.itemPriority = { ...shared.itemPriority, [code]: fullOrder(shared.priority) }
+    sharedOverrideCode = ''
+  }
+
+  function removeSharedOverride(code: string) {
+    if (!shared) return
+    const next = { ...shared.itemPriority }
+    delete next[code]
+    shared.itemPriority = next
+  }
+
+  async function saveShared() {
+    if (!shared) return
+    busy = true; error = ''; sharedMessage = ''
+    try {
+      shared = await api.saveSharedGearConfig({
+        ...shared,
+        items: sharedItemsText.split(/[\s,]+/).filter(Boolean),
+        priority: fullOrder(shared.priority),
+        itemPriority: Object.fromEntries(Object.entries(shared.itemPriority).map(([c, l]) => [c, fullOrder(l)])),
+      })
+      sharedItemsText = shared.items.join('\n')
+      sharedMessage = 'Saved.'
     } catch (e: any) { error = e.message } finally { busy = false }
   }
 
@@ -301,6 +339,62 @@
     <div class="row">
       <button disabled={busy} onclick={saveTaskMaster}>Save</button>
       {#if taskMasterMessage}<span class="muted">{taskMasterMessage}</span>{/if}
+    </div>
+  </section>
+{/if}
+
+{#if shared}
+  <section class="card">
+    <h3>Shared combat gear</h3>
+    <p class="muted">
+      Scarce fight gear (e.g. the only greater_healing_rune) is invisible to other characters while someone wears it.
+      Characters starting a gathering or crafting task take shared items off and return them to the bank at their
+      next bank visit. When several characters are fighting, the bank copies go to whoever is higher in this order;
+      the others plan with the next best item.
+    </p>
+    <div class="row">
+      <label><input type="checkbox" bind:checked={shared.enabled} /> Share combat gear</label>
+      <label><input type="checkbox" bind:checked={shared.runes} /> All runes</label>
+    </div>
+    <label>Other shared items (item codes, one per line)
+      <textarea rows="3" bind:value={sharedItemsText}></textarea>
+    </label>
+
+    <h3>Fight priority</h3>
+    <ol class="order">
+      {#each fullOrder(shared.priority) as name, i (name)}
+        <li>
+          <span>{name}</span>
+          <button disabled={i === 0} onclick={() => shared && (shared.priority = move(fullOrder(shared.priority), i, -1))}>↑</button>
+          <button disabled={i === roster.length - 1} onclick={() => shared && (shared.priority = move(fullOrder(shared.priority), i, 1))}>↓</button>
+        </li>
+      {/each}
+    </ol>
+
+    <h3>Per-item overrides</h3>
+    <div class="row">
+      <input bind:value={sharedOverrideCode} placeholder="item code, e.g. greater_healing_rune" />
+      <button disabled={!sharedOverrideCode.trim()} onclick={addSharedOverride}>Add override</button>
+    </div>
+    <div class="overrides">
+      {#each Object.entries(shared.itemPriority) as [code, custom] (code)}
+        <div>
+          <b>{code}</b> <button onclick={() => removeSharedOverride(code)}>Remove</button>
+          <ol class="order">
+            {#each fullOrder(custom) as name, i (name)}
+              <li>
+                <span>{name}</span>
+                <button disabled={i === 0} onclick={() => shared && (shared.itemPriority = { ...shared.itemPriority, [code]: move(fullOrder(custom), i, -1) })}>↑</button>
+                <button disabled={i === roster.length - 1} onclick={() => shared && (shared.itemPriority = { ...shared.itemPriority, [code]: move(fullOrder(custom), i, 1) })}>↓</button>
+              </li>
+            {/each}
+          </ol>
+        </div>
+      {/each}
+    </div>
+    <div class="row">
+      <button disabled={busy} onclick={saveShared}>Save</button>
+      {#if sharedMessage}<span class="muted">{sharedMessage}</span>{/if}
     </div>
   </section>
 {/if}

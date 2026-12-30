@@ -7,7 +7,7 @@ import type {
   StopCondition, TaskEvent, TaskRequirements, TaskSpec, EquipPlan, UtilityPlan, Craftable, CoopResult, NpcItem,
   OfferingOverview, OfferingPreview, KnownLoadout, ToolKitConfig, ToolKitState, GearFocusConfig, FoodConfig,
   BankThreshold, ThresholdSettings, ThresholdsState, CleanupConfig, CleanupState, GePrice, ActiveEvent,
-  GeOrdersPage, GeMarket, GeOrder, GeHistory, GePending, GeConfig, GeConfigState, TaskMasterConfig, DiscardConfig, ItemTaskDef,
+  GeOrdersPage, GeMarket, GeOrder, GeHistory, GePending, GeConfig, GeConfigState, TaskMasterConfig, DiscardConfig, SharedGearConfig, ItemTaskDef,
   ProgressionConfig, ProgressionState,
   CampaignStartRequest, CampaignExecutionState, MultiGoalStartRequest,
 } from './types'
@@ -98,6 +98,8 @@ export const api = {
   saveTaskMasterConfig: (c: TaskMasterConfig) => request<TaskMasterConfig>('PUT', '/task-master-config', c),
   discardConfig: () => request<DiscardConfig>('GET', '/discard-config'),
   saveDiscardConfig: (c: DiscardConfig) => request<DiscardConfig>('PUT', '/discard-config', c),
+  sharedGearConfig: () => request<SharedGearConfig>('GET', '/shared-gear-config'),
+  saveSharedGearConfig: (c: SharedGearConfig) => request<SharedGearConfig>('PUT', '/shared-gear-config', c),
   taskMasterItemTasks: () => request<ItemTaskDef[]>('GET', '/task-master-config/tasks'),
   refreshToolKit: () => request<ToolKitState>('POST', '/toolkit/refresh'),
   thresholds: () => request<ThresholdsState>('GET', '/thresholds'),

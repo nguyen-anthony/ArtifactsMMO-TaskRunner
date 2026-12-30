@@ -99,6 +99,23 @@ class ActionHelper(
     /** Account-wide drop discard list (loaded by the engine; see [DropDiscard]). */
     @Volatile var discardConfig: DiscardConfig = DiscardConfig()
 
+    /** Shared combat gear settings and live state (loaded by the engine; see [SharedGear]). */
+    @Volatile var sharedGearConfig: SharedGearConfig = SharedGearConfig()
+    @Volatile var sharedGearCodes: Set<String> = emptySet()
+    @Volatile var sharedGearHolders: SharedGearHolders = SharedGearHolders()
+    /** Characters currently running a fight task (set by the engine from worker statuses). */
+    @Volatile var activeFighters: () -> Set<String> = { emptySet() }
+
+    fun isSharedGear(code: String): Boolean = sharedGearConfig.enabled && code in sharedGearCodes
+
+    /** Shared items whose bank copies are claimed by higher-priority fighters (see [SharedGear.hiddenFor]). */
+    fun sharedGearHiddenFor(name: String, bank: Map<String, Int> = bankState.snapshot.value): Set<String> {
+        val config = sharedGearConfig
+        if (!config.enabled || sharedGearCodes.isEmpty()) return emptySet()
+        val fighters = runCatching { activeFighters() }.getOrDefault(emptySet())
+        return SharedGear.hiddenFor(config, name, sharedGearCodes, bank, fighters, sharedGearHolders)
+    }
+
     /**
      * Delete every inventory stack whose code is in [codes] (one action per item code), skipping
      * protected item types. Returns the updated character (unchanged when nothing was deleted).
@@ -682,7 +699,7 @@ class ActionHelper(
         for (slot in char.inventory) {
             if (slot.quantity <= 0) continue
             val type = getItemType(slot.code)
-            if (type in safeTypes) {
+            if (type in safeTypes || isSharedGear(slot.code)) {
                 itemsToDeposit.add(SimpleItem(slot.code, slot.quantity))
             }
         }
@@ -739,6 +756,8 @@ class ActionHelper(
         )
 
         if (item.type !in neverDepositTypes) return true // resource, consumable, etc.
+        // Unworn shared combat gear goes home to the bank so other characters can plan with it.
+        if (isSharedGear(itemCode)) return true
 
         // Skill tool: deposit only if a better one for the same skill is already owned
         if (item.type == "weapon" && item.subtype == "tool") {
@@ -2051,7 +2070,10 @@ class ActionHelper(
         val inventoryMap = char.inventory.associate { it.code to it.quantity }
 
         // Build bank lookup using shared BankState snapshot.
-        val bankMap = bankState.snapshot.value
+        val bankMap = bankState.snapshot.value.let { raw ->
+            val hidden = sharedGearHiddenFor(char.name, raw)
+            if (hidden.isEmpty()) raw else raw - hidden
+        }
 
         // Build craftable lookup for this slot's craft skill
         val craftableMap = mutableMapOf<String, CraftableItemInfo>()

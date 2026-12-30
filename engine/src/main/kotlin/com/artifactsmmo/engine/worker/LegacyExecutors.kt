@@ -8,6 +8,7 @@ import com.artifactsmmo.core.task.EventExecutor
 import com.artifactsmmo.core.task.FightingExecutor
 import com.artifactsmmo.core.task.GearOptimizer
 import com.artifactsmmo.core.task.GatheringExecutor
+import com.artifactsmmo.core.task.SharedGear
 import com.artifactsmmo.core.task.StatGearOptimizer
 import com.artifactsmmo.core.task.StepResult
 import com.artifactsmmo.core.task.TaskMasterExecutor
@@ -52,6 +53,9 @@ class LegacyExecutors(
     /** Task id -> why its runtime-optimized fight can't be won (the next step fails with it). */
     private val unwinnable = java.util.concurrent.ConcurrentHashMap<Long, String>()
 
+    /** Character -> last shared gear release check (see Adapter.releaseSharedGear). */
+    private val sharedGearChecked = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
     /** Make the character's running fight/task-master task re-optimize before its next fight. */
     fun forgetLoadout(character: String) = taskMaster.forgetLoadout(character)
 
@@ -72,6 +76,7 @@ class LegacyExecutors(
                 is TaskType.Fight -> fighting.forgetLoadout(ctx.character)
                 else -> Unit
             }
+            releaseSharedGear(ctx)
             depositForTaskStart(ctx)
             ensureGatheringTool(ctx)
             ensureStatGear(ctx)
@@ -186,6 +191,30 @@ class LegacyExecutors(
             }.onFailure { rethrowCancellation(it); ctx.status("Loadout optimization error: ${it.message}") }
         }
 
+        /**
+         * Gathering/crafting don't use shared combat gear (runes, see [SharedGear]): unequip it
+         * so the next bank visit (the task-start deposit, or any later deposit) returns it for
+         * fighters. Skipped without a free inventory slot. Best-effort.
+         */
+        private suspend fun releaseSharedGear(ctx: ExecContext) {
+            val task = legacy(ctx)
+            if (task !is TaskType.Gather && task !is TaskType.EventGather && task !is TaskType.Craft) return
+            if (!helper.sharedGearConfig.enabled || helper.sharedGearCodes.isEmpty()) return
+            sharedGearChecked[ctx.character] = System.currentTimeMillis()
+            runCatching {
+                var char = helper.refreshCharacter(ctx.character)
+                val equipped = GearOptimizer.GEAR_SLOTS.associate { it.slot to helper.getEquippedInSlot(char, it.slot) }
+                for (slot in SharedGear.releaseSlots(equipped, helper.sharedGearCodes)) {
+                    if (!SharedGear.hasRoomToUnequip(char)) {
+                        ctx.status("No inventory room to return shared ${equipped[slot]} — keeping it for now")
+                        break
+                    }
+                    ctx.status("Returning shared ${equipped[slot]} to the bank...")
+                    char = helper.unequip(ctx.character, slot)
+                }
+            }.onFailure { rethrowCancellation(it); ctx.status("Shared gear release error: ${it.message}") }
+        }
+
         /** Clear the inventory before starting — see [TaskStartDeposit]. Best-effort. */
         private suspend fun depositForTaskStart(ctx: ExecContext) {
             val task = legacy(ctx)
@@ -252,6 +281,10 @@ class LegacyExecutors(
         override suspend fun step(ctx: ExecContext): StepOutcome {
             unwinnable[ctx.taskId]?.let { return StepOutcome.Fail(it) }
             val task = legacy(ctx)
+            // Long gathering/crafting tasks: re-check now and then (config may change, a
+            // resumed task may have been claimed with gear still on).
+            val checked = sharedGearChecked[ctx.character] ?: 0L
+            if (System.currentTimeMillis() - checked >= SHARED_GEAR_CHECK_MILLIS) releaseSharedGear(ctx)
             val prev = ctx.previousChar
             val result = when (task) {
                 is TaskType.Gather -> gathering.executeStep(ctx.character, task, ctx.status, prev)
@@ -332,6 +365,7 @@ class LegacyExecutors(
 
     private companion object {
         const val DEATH_LIMIT = 3
+        const val SHARED_GEAR_CHECK_MILLIS = 10 * 60_000L
     }
 }
 

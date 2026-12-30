@@ -179,7 +179,8 @@ object StatGearOptimizer {
         STAT_SLOTS.forEach { getEquipped(char, it.slot).takeIf(String::isNotEmpty)?.let(codes::add) }
         char.inventory.forEach { if (it.quantity > 0) codes += it.code }
         codes += helper.bankState.snapshot.value.keys
-
+        // Shared combat gear stays in the bank for fighters (see SharedGear).
+        codes.removeAll { helper.isSharedGear(it) }
         val items = codes.mapNotNull { code -> runCatching { helper.getItem(code) }.getOrNull() }
         return items
             .filter { it.type in types }
