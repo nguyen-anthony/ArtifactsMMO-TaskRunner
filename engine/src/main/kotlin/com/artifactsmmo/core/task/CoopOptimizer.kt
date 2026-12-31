@@ -178,6 +178,20 @@ class CoopOptimizer(
          * still swing an otherwise-unwinnable fight into winnable.
          */
         const val LOW_WIN_RATE_THRESHOLD = 0.05
+
+        /** Win-rate gain a refinement move needs in the noisy middle band (100-iteration sims are ±3-5%). */
+        const val REFINE_WIN_RATE_MARGIN = 0.03
+
+        /**
+         * Refinement acceptance: when both kits lose (or both win) almost always the win rate
+         * is meaningless, so defer to [CoopScore] ordering (boss HP left / turns / drops);
+         * otherwise demand a win-rate gain larger than sim noise.
+         */
+        internal fun refineAccepts(new: CoopScore, cur: CoopScore): Boolean = when {
+            new.winRate < LOW_WIN_RATE_THRESHOLD && cur.winRate < LOW_WIN_RATE_THRESHOLD -> new > cur
+            new.winRate >= HIGH_WIN_RATE_THRESHOLD && cur.winRate >= HIGH_WIN_RATE_THRESHOLD -> new > cur
+            else -> new.winRate >= cur.winRate + REFINE_WIN_RATE_MARGIN
+        }
         /**
          * Sim-guided utility pick: a higher-role-priority potion is preferred over the
          * single best-simulating one if its win rate is within this margin.
@@ -343,27 +357,14 @@ class CoopOptimizer(
         participantNames: List<String>,
         monsterCode: String,
         tankOverride: String? = null,
-        plannedReserved: Map<String, Int> = emptyMap()
+        plannedReserved: Map<String, Int> = emptyMap(),
+        /** Sim-guided refinement effort (see [CoopRefinement]); [RefineEffort.NONE] skips it. */
+        refine: RefineEffort = RefineEffort.NORMAL,
     ): CoopOptimizationResult {
         require(participantNames.isNotEmpty()) { "Must have at least one participant" }
         require(participantNames.size <= 3) { "Coop fight supports at most 3 characters" }
 
-        // Utility planning reserves shared bank stock across the entire team. Reconcile the
-        // bank mirror once before calculating those reservations so a stale snapshot cannot
-        // select a potion that has already been withdrawn by another active runner.
-        try {
-            helper.bankState.refresh()
-        } catch (e: Exception) {
-            println("CoopOptimizer: bank refresh before utility planning failed: ${e.message}")
-        }
-        val bankReserved = plannedReserved.toMutableMap().apply {
-            val raw = helper.bankState.snapshot.value
-            val visible = helper.bankState.availableFor(participantNames.toSet())
-            raw.forEach { (code, qty) ->
-                val claimedByOthers = qty - (visible[code] ?: 0)
-                if (claimedByOthers > 0) merge(code, claimedByOthers, Int::plus)
-            }
-        }.toMap()
+        val bankReserved = reconcileBank(participantNames, plannedReserved)
 
         // 1. Fetch fresh Character objects
         val stableParticipantNames = participantNames.distinct().sorted()
@@ -547,13 +548,51 @@ class CoopOptimizer(
             UtilitySeed(utilities, committedBank, score)
         }
         val choice = chooseGearFinalist(simulated.map { it.score }, seeded.map { it?.score })
-        val selectedTeam = choice?.let { simulated[it.first].team } ?: teamCandidates.firstOrNull()
+        var selectedTeam = choice?.let { simulated[it.first].team } ?: teamCandidates.firstOrNull()
         var baselineSim: CombatSimulationData? = choice?.let { simulated[it.first].sim }
-        val bestScore: CoopScore? = choice?.let { simulated[it.first].score }
-        val startingSeed: UtilitySeed? = choice?.takeIf { it.second }?.let { seeded[it.first] }
+        var bestScore: CoopScore? = choice?.let { simulated[it.first].score }
+        var startingSeed: UtilitySeed? = choice?.takeIf { it.second }?.let { seeded[it.first] }
         if (choice != null) {
             println("CoopOptimizer: selected ${simulated[choice.first].label}" +
                 (if (startingSeed != null) " (judged with utilities, ${(startingSeed.score.winRate * 100).toInt()}%)" else ""))
+        }
+
+        // 5b. Sim-guided refinement of the selected gear (single-slot changes and same-slot swaps
+        //     between members), judged WITHOUT potions so gear that wins on its own is found;
+        //     potions are then re-seeded for the refined gear.
+        if (choice != null && refine != RefineEffort.NONE) {
+            val start = simulated[choice.first]
+            val refined = refineTeamGear(
+                participantOrder, stableParticipantNames, tankName, chars, monster,
+                picksOf(start.team), start.score, bankSnapshot, refine,
+            )
+            if (refined != null) {
+                val (plan, score, sim) = refined
+                val byCharacter = linkedMapOf<String, TeamLoadoutCandidate<GearPickResult>>()
+                for (name in participantOrder) {
+                    val role = if (name == tankName) Role.TANK else Role.SUPPORT
+                    val target = plan.getValue(name).filterValues { it.isNotEmpty() }
+                    val pick = GearPickResult(actionsForTarget(chars.getValue(name), target), target)
+                    byCharacter[name] = toCoopGearCandidate(chars.getValue(name), monster, role, pick, participantOrder.size)
+                        .toTeamCandidate(name)
+                }
+                val team = teamSelection(tankName, participantOrder, byCharacter, teamScore, "refined:")
+                selectedTeam = team
+                baselineSim = sim
+                bestScore = score
+                startingSeed = null
+                if (score.winRate < HIGH_WIN_RATE_THRESHOLD) {
+                    val (utilities, committedBank) = seedUtilities(team)
+                    if (utilities.values.any { it.isNotEmpty() }) {
+                        val seededScore = simToCoopScore(
+                            buildFinalCoopLoadouts(stableParticipantNames, chars, picksOf(team), utilities), monsterCode)
+                        println("CoopOptimizer: refined gear with utilities " +
+                            utilities.entries.joinToString("; ") { (n, u) -> "$n=${u.values.joinToString(",") { it.first }.ifEmpty { "-" }}" } +
+                            " — winRate=${(seededScore.winRate * 100).toInt()}%")
+                        if (seededScore > score) startingSeed = UtilitySeed(utilities, committedBank, seededScore)
+                    }
+                }
+            }
         }
         // The boss attacks the highest-threat member (ties -> lowest max HP), whoever was
         // designated tank; potion roles follow the real target.
@@ -710,6 +749,26 @@ class CoopOptimizer(
             }
         }
 
+        return finishPlans(
+            monsterCode, tankName, stableParticipantNames, chars, gearPicks, committedUtilities,
+            committedBankUtilities, bankReserved, baselineWinRate, baselineSim, selectedTeam?.bankDemand.orEmpty(),
+        )
+    }
+
+    /** Steps 7-8: final sim of the chosen gear + utilities, then per-member provisioning plans. */
+    private suspend fun finishPlans(
+        monsterCode: String,
+        tankName: String,
+        stableParticipantNames: List<String>,
+        chars: Map<String, Character>,
+        gearPicks: Map<String, GearPickResult>,
+        committedUtilities: Map<String, Map<String, Pair<String, Int>>>,
+        committedBankUtilities: MutableMap<String, Int>,
+        bankReserved: Map<String, Int>,
+        baselineWinRate: Double,
+        baselineSim: CombatSimulationData?,
+        gearBankDemand: Map<String, Int>,
+    ): CoopOptimizationResult {
         // 7. Final coop sim to record optimized win rate + turns
         val finalLoadouts = buildFinalCoopLoadouts(stableParticipantNames, chars, gearPicks, committedUtilities)
         val finalSim = try {
@@ -831,7 +890,10 @@ class CoopOptimizer(
                     val source = if (helper.getItemQuantity(char, code) >= qty) "inventory" else "bank"
                     GearOptimizer.UtilityEquipAction(slot, code, qty, source)
                 },
-                targetLoadout = gear.targetLoadout,
+                targetLoadout = GearOptimizer.GEAR_SLOTS.mapNotNull { s ->
+                    (gear.targetLoadout[s.slot] ?: helper.getEquippedInSlot(char, s.slot))
+                        .takeIf { it.isNotEmpty() }?.let { s.slot to it }
+                }.toMap(),
                 targetUtilities = utilities,
                 reservePotions = reservePotions,
                 foodCode = foodCode,
@@ -848,7 +910,7 @@ class CoopOptimizer(
             val own = qty - bankReserved.getOrDefault(code, 0)
             if (own > 0) bankDemand[code] = own
         }
-        selectedTeam?.bankDemand?.forEach { (code, qty) -> bankDemand[code] = bankDemand.getOrDefault(code, 0) + qty }
+        gearBankDemand.forEach { (code, qty) -> bankDemand[code] = bankDemand.getOrDefault(code, 0) + qty }
 
         return CoopOptimizationResult(
             monsterCode = monsterCode,
@@ -858,6 +920,245 @@ class CoopOptimizer(
             optimizedWinRate = optimizedWinRate,
             avgWinTurns = avgWinTurns,
             bankDemand = bankDemand
+        )
+    }
+
+    // ── Sim-guided refinement / manual plans ───────────────────────────
+
+    /** Simulation budget for [CoopRefinement]: candidates per slot, passes, max sims. */
+    enum class RefineEffort(val candidatesPerSlot: Int, val passes: Int, val maxSims: Int) {
+        NONE(0, 0, 0),
+        NORMAL(2, 2, 90),
+        DEEP(4, 3, 400),
+    }
+
+    /**
+     * Refresh the bank mirror (so a stale snapshot can't plan stock another runner already
+     * withdrew) and return [plannedReserved] plus what other tasks' reservations hold.
+     */
+    private suspend fun reconcileBank(participantNames: List<String>, plannedReserved: Map<String, Int>): Map<String, Int> {
+        try {
+            helper.bankState.refresh()
+        } catch (e: Exception) {
+            println("CoopOptimizer: bank refresh before utility planning failed: ${e.message}")
+        }
+        return plannedReserved.toMutableMap().apply {
+            val raw = helper.bankState.snapshot.value
+            val visible = helper.bankState.availableFor(participantNames.toSet())
+            raw.forEach { (code, qty) ->
+                val claimedByOthers = qty - (visible[code] ?: 0)
+                if (claimedByOthers > 0) merge(code, claimedByOthers, Int::plus)
+            }
+        }.toMap()
+    }
+
+    /** Copies each member holds itself (equipped gear + inventory); only that member can use them. */
+    private fun personalHoldings(chars: Map<String, Character>): Map<String, Map<String, Int>> =
+        chars.mapValues { (_, char) ->
+            val held = char.inventory.filter { it.quantity > 0 }.associate { it.code to it.quantity }.toMutableMap()
+            GearOptimizer.GEAR_SLOTS.map { helper.getEquippedInSlot(char, it.slot) }.filter { it.isNotEmpty() }
+                .forEach { held.merge(it, 1, Int::plus) }
+            held
+        }
+
+    /** Full gear map (planned target, else currently equipped) for each member. */
+    private fun fullPlan(names: List<String>, chars: Map<String, Character>, picks: Map<String, GearPickResult>) =
+        names.associateWith { name ->
+            val char = chars.getValue(name)
+            GearOptimizer.GEAR_SLOTS.associate { s ->
+                s.slot to (picks[name]?.targetLoadout?.get(s.slot) ?: helper.getEquippedInSlot(char, s.slot))
+            }
+        }
+
+    private fun overridesOf(plan: Map<String, Map<String, String>>, names: List<String>, chars: Map<String, Character>) =
+        names.map { name ->
+            ActionHelper.CoopParticipantLoadout(chars.getValue(name), plan.getValue(name).filterValues { it.isNotEmpty() })
+        }
+
+    /**
+     * Coordinate ascent over owned gear (see [CoopRefinement]) from [start], judged by gear-only
+     * team sims. Returns the refined plan, its score and sim, or null when nothing improved.
+     */
+    private suspend fun refineTeamGear(
+        participantOrder: List<String>,
+        stableNames: List<String>,
+        tankName: String,
+        chars: Map<String, Character>,
+        monster: Monster,
+        start: Map<String, GearPickResult>,
+        startScore: CoopScore,
+        bank: Map<String, Int>,
+        effort: RefineEffort,
+    ): Triple<Map<String, Map<String, String>>, CoopScore, CombatSimulationData>? {
+        val plan = fullPlan(stableNames, chars, start)
+        val personal = personalHoldings(chars)
+        val bossDmg = mapOf("fire" to monster.attackFire, "earth" to monster.attackEarth, "water" to monster.attackWater, "air" to monster.attackAir)
+        val bossRes = mapOf("fire" to monster.resFire, "earth" to monster.resEarth, "water" to monster.resWater, "air" to monster.resAir)
+        val slotTypes = GearOptimizer.GEAR_SLOTS.associate { it.slot to it.itemType }
+        val items = mutableMapOf<String, Item>()
+        suspend fun item(code: String): Item? = items[code] ?: try {
+            helper.contentCache.getItemOrNull(code)?.also { items[code] = it }
+        } catch (_: Exception) { null }
+        plan.values.flatMap { it.values }.filter { it.isNotEmpty() }.distinct().forEach { item(it) }
+
+        // Per member/slot: the best few owned options by the stat heuristic, plus whatever a
+        // teammate has planned in a slot of the same type (swap candidates).
+        val candidates = mutableMapOf<String, Map<String, List<String>>>()
+        for (name in stableNames) {
+            val char = chars.getValue(name)
+            val role = if (name == tankName) Role.TANK else Role.SUPPORT
+            candidates[name] = GearOptimizer.GEAR_SLOTS.associate { slotInfo ->
+                val owned = try {
+                    helper.getAvailableEquipmentForSlot(char, slotInfo)
+                        .filter { it.source == "inventory" || it.source == "bank" }.map { it.item }
+                } catch (_: Exception) { emptyList() }
+                owned.forEach { items[it.code] = it }
+                val current = plan.getValue(name)[slotInfo.slot].orEmpty()
+                val ranked = owned.filter { it.code != current }
+                    .sortedByDescending { scoreItem(it, slotInfo.slot, bossDmg, bossRes, role) }
+                    .map { it.code }.distinct().take(effort.candidatesPerSlot)
+                val teammates = stableNames.filter { it != name }.flatMap { other ->
+                    plan.getValue(other).filter { (s, c) -> c.isNotEmpty() && slotTypes[s] == slotInfo.itemType }.values
+                }.filter { code -> items[code]?.let { ItemLevel.usableAt(char, it) } == true }
+                slotInfo.slot to (ranked + teammates).distinct()
+            }
+        }
+        // Slot-major so a limited budget reaches every member's high-impact slots first.
+        val slotOrder = listOf("rune", "weapon", "artifact1", "artifact2", "artifact3", "amulet", "body_armor",
+            "leg_armor", "boots", "shield", "helmet", "ring1", "ring2")
+        val positions = slotOrder.flatMap { slot -> participantOrder.map { it to slot } }
+        val canUse = { member: String, code: String -> items[code]?.let { ItemLevel.usableAt(chars.getValue(member), it) } == true }
+        val sims = mutableMapOf<Map<String, Map<String, String>>, CombatSimulationData>()
+        println("CoopOptimizer: refining gear by simulation (budget ${effort.maxSims} sims, start winRate=${(startScore.winRate * 100).toInt()}%" +
+            (if (startScore.lossBossHpRemaining > 0) ", boss HP left in losses ${(startScore.lossBossHpRemaining * 100).toInt()}%" else "") + ")")
+        val result = CoopRefinement.climb(
+            start = plan, startScore = startScore, positions = positions,
+            budget = effort.maxSims, passes = effort.passes,
+            movesFor = { p, name, slot ->
+                CoopRefinement.moves(p, name, slot, participantOrder, slotOrder, candidates.getValue(name)[slot].orEmpty(),
+                    { slotTypes.getValue(it) }, canUse, personal, bank)
+            },
+            score = { p ->
+                val loadouts = overridesOf(p, stableNames, chars)
+                try {
+                    val sim = helper.simulateCoopFight(monster.code, loadouts, COOP_SIM_ITERATIONS)
+                    sims[p] = sim
+                    simToCoopScore(loadouts, monster.code, precomputed = sim)
+                } catch (e: Exception) {
+                    println("CoopOptimizer: refinement sim failed: ${e.message}")
+                    null
+                }
+            },
+            accepts = ::refineAccepts,
+            log = { println("CoopOptimizer: refine $it") },
+        )
+        println("CoopOptimizer: refinement used ${result.sims} sims, ${result.accepted.size} change(s)" +
+            ", winRate=${(result.score.winRate * 100).toInt()}%")
+        if (result.accepted.isEmpty()) return null
+        return Triple(result.plan, result.score, sims.getValue(result.plan))
+    }
+
+    /** One member's hand-picked gear (slot -> item; missing slots keep what's equipped) and utilities. */
+    data class ManualLoadout(val gear: Map<String, String>, val utilities: Map<String, String> = emptyMap())
+
+    /** Items a member could be planned with: owned (inventory, bank, equipped) and usable, per slot. */
+    suspend fun loadoutOptions(participantNames: List<String>): Map<String, Map<String, List<String>>> {
+        try { helper.bankState.refresh() } catch (_: Exception) {}
+        return participantNames.distinct().associateWith { name ->
+            val char = client.characters.getCharacter(name)
+            val gear = GearOptimizer.GEAR_SLOTS.associate { slotInfo ->
+                val owned = try {
+                    helper.getAvailableEquipmentForSlot(char, slotInfo)
+                        .filter { it.source == "inventory" || it.source == "bank" }.map { it.item.code }
+                } catch (_: Exception) { emptyList() }
+                slotInfo.slot to (listOf(helper.getEquippedInSlot(char, slotInfo.slot)).filter { it.isNotEmpty() } + owned).distinct()
+            }
+            val potions = getOwnedConsumables(char).map { it.code }
+            gear + mapOf("utility1" to potions, "utility2" to potions)
+        }
+    }
+
+    /**
+     * Plan a boss group with hand-picked [loadouts] instead of optimizing: validates that every
+     * item fits its slot, is usable and is covered by the members' own items plus the unreserved
+     * bank, then simulates and builds the same provisioning plans as [optimizeForBossFight].
+     * Throws [IllegalArgumentException] describing what's wrong.
+     */
+    suspend fun planWithLoadouts(
+        participantNames: List<String>,
+        monsterCode: String,
+        tankOverride: String?,
+        loadouts: Map<String, ManualLoadout>,
+        plannedReserved: Map<String, Int> = emptyMap(),
+    ): CoopOptimizationResult {
+        require(participantNames.isNotEmpty()) { "Must have at least one participant" }
+        require(participantNames.size <= 3) { "Coop fight supports at most 3 characters" }
+        val bankReserved = reconcileBank(participantNames, plannedReserved)
+        val names = participantNames.distinct().sorted()
+        val chars = names.associateWith { client.characters.getCharacter(it) }
+        val tankName = tankOverride?.takeIf { it in participantNames } ?: participantNames.first()
+        val slotTypes = GearOptimizer.GEAR_SLOTS.associate { it.slot to it.itemType }
+        val problems = mutableListOf<String>()
+
+        val picks = names.associateWith { name ->
+            val char = chars.getValue(name)
+            val target = loadouts[name]?.gear.orEmpty().filterValues { it.isNotEmpty() }
+            for ((slot, code) in target) {
+                val type = slotTypes[slot] ?: run { problems += "$name: unknown slot $slot"; continue }
+                val item = helper.contentCache.getItemOrNull(code)
+                when {
+                    item == null -> problems += "$name: unknown item $code"
+                    item.type != type -> problems += "$name: $code doesn't go in $slot"
+                    !ItemLevel.usableAt(char, item) -> problems += "$name: can't use $code yet"
+                }
+            }
+            GearPickResult(actionsForTarget(char, target), target)
+        }
+        val plan = fullPlan(names, chars, picks)
+        val bank = helper.bankState.snapshot.value
+            .mapValues { (code, qty) -> (qty - bankReserved.getOrDefault(code, 0)).coerceAtLeast(0) }
+        val personal = personalHoldings(chars)
+        if (!CoopRefinement.feasible(plan, personal, bank)) {
+            plan.forEach { (name, slots) ->
+                val artifacts = ARTIFACT_SLOTS.mapNotNull { slots[it]?.takeIf { c -> c.isNotEmpty() } }
+                if (artifacts.size != artifacts.toSet().size) problems += "$name: the same artifact twice"
+            }
+            CoopRefinement.bankNeed(plan, personal).forEach { (code, qty) ->
+                val have = bank.getOrDefault(code, 0)
+                if (qty > have) problems += "$qty x $code needed from the bank, $have available"
+            }
+        }
+
+        val committedBank = bankReserved.toMutableMap()
+        val utilities = names.associateWith { mutableMapOf<String, Pair<String, Int>>() }
+        for (name in names) {
+            val char = chars.getValue(name)
+            for ((slot, code) in loadouts[name]?.utilities.orEmpty()) {
+                if (code.isEmpty()) continue
+                if (slot != "utility1" && slot != "utility2") { problems += "$name: unknown slot $slot"; continue }
+                val qty = getAvailableUtilityQuantity(char, code, committedBank)
+                if (qty <= 0) { problems += "$name: no $code left for $slot"; continue }
+                utilities.getValue(name)[slot] = code to qty
+                reserveBankUtilityQuantity(char, code, qty, committedBank)
+            }
+        }
+        require(problems.isEmpty()) { problems.joinToString("; ") }
+
+        val baselineSim = try {
+            helper.simulateCoopFight(monsterCode, buildFinalCoopLoadouts(names, chars, picks, emptyMap()), COOP_SIM_ITERATIONS)
+        } catch (e: Exception) {
+            println("CoopOptimizer: manual plan gear-only sim failed: ${e.message}")
+            null
+        }
+        val gearDemand = mutableMapOf<String, Int>()
+        names.forEach { name ->
+            bankDemandForLoadout(chars.getValue(name), picks.getValue(name).targetLoadout)
+                .forEach { (code, qty) -> gearDemand.merge(code, qty, Int::plus) }
+        }
+        println("CoopOptimizer: manual plan for ${names.joinToString()} vs $monsterCode (gear only ${((baselineSim?.winrate ?: 0.0) * 100).toInt()}%)")
+        return finishPlans(
+            monsterCode, tankName, names, chars, picks, utilities, committedBank, bankReserved,
+            baselineSim?.winrate ?: 0.0, baselineSim, gearDemand,
         )
     }
 

@@ -148,6 +148,6 @@ private fun CoopOptimizer.CoopOptimizationResult.toMemberPlans(): Map<String, Me
             equip = p.equipActions.map { EquipPlan(it.slot, it.itemCode, it.source) },
             utilities = p.utilityActions.map { UtilityPlan(it.slot, it.itemCode, it.quantity, it.source) },
             reservePotions = p.reservePotions, foodCode = p.foodCode, foodQuantity = p.foodQuantity,
-            transitionCosts = p.transitionCosts, spareKeys = p.spareKeys,
+            transitionCosts = p.transitionCosts, spareKeys = p.spareKeys, loadout = p.targetLoadout,
         )
     }

@@ -52,6 +52,8 @@ interface BossOps {
     suspend fun step(character: String, task: TaskType.BossFight,
                      status: (String) -> Unit, previous: com.artifactsmmo.client.models.Character?): StepResult
     suspend fun restock(character: String, task: TaskType.BossFight, status: (String) -> Unit): Boolean
+    /** Resume after a preemption: re-equip [MemberPlan.loadout] slots that another task changed. */
+    suspend fun restoreGear(character: String, plan: MemberPlan, status: (String) -> Unit) {}
 }
 
 /** [BossOps] backed by the existing, tuned FightingExecutor/ActionHelper logic. */
@@ -91,6 +93,9 @@ class LegacyBossOps(private val helper: ActionHelper, private val fighting: Figh
             status("Equipping boss gear...")
             helper.retrieveAndEquipItems(character, plan.equip.map { ActionHelper.EquipAction(it.slot, it.itemCode, it.source) })
         }
+        // The delta above assumed the gear worn at planning time; fix slots that drifted since.
+        runCatching { equipLoadout(character, plan, status) }
+            .onFailure { rethrowCancellation(it); status("Boss gear restore error: ${it.message}") }
         // Utilities: equip the planned potions and unequip any slot the plan doesn't use (e.g.
         // the team wins without potions) so they aren't consumed for nothing.
         if (plan.utilities.isNotEmpty()) status("Applying utility potions...")
@@ -116,6 +121,26 @@ class LegacyBossOps(private val helper: ActionHelper, private val fighting: Figh
         // Reserves LAST: they fill whatever inventory room is left after everything else
         // above has claimed its share (see ActionHelper.withdrawReservePotions).
         if (plan.reservePotions.isNotEmpty()) helper.withdrawReservePotions(character, plan.reservePotions)
+    }
+
+    /** Re-equip every [MemberPlan.loadout] slot that differs from what's worn (no-op when complete). */
+    private suspend fun equipLoadout(character: String, plan: MemberPlan, status: (String) -> Unit): Boolean {
+        if (plan.loadout.isEmpty()) return false
+        val char = helper.refreshCharacter(character)
+        val actions = FightGearRestore.restoreActions(FightGearRestore.snapshot(char, helper::getEquippedInSlot), plan.loadout)
+        if (actions.isEmpty()) return false
+        status("Restoring ${actions.size} boss gear slot(s)...")
+        helper.retrieveAndEquipItems(character, actions)
+        return true
+    }
+
+    override suspend fun restoreGear(character: String, plan: MemberPlan, status: (String) -> Unit) {
+        if (!equipLoadout(character, plan, status)) return
+        // Bank what came off, keeping the fight supplies.
+        val keep = plan.utilities.map { it.itemCode }.toSet() + plan.reservePotions.keys +
+            setOfNotNull(plan.foodCode) + plan.transitionCosts.keys + plan.spareKeys.keys
+        runCatching { helper.depositInventoryExcept(character, keep) }
+            .onFailure { rethrowCancellation(it); status("Post-restore deposit error: ${it.message}") }
     }
 
     /**
@@ -164,9 +189,14 @@ class BossFightExecutor(
 ) : TaskExecutor {
 
     override suspend fun start(ctx: ExecContext) {
-        if (ctx.state.prepared) return
         val spec = ctx.spec as TaskSpec.BossFight
         val plan = spec.plans[ctx.character]
+        if (ctx.state.prepared) {
+            // Resumed after a preemption (e.g. an event fight swapped gear): put the boss kit back.
+            if (plan != null) runCatching { ops.restoreGear(ctx.character, plan, ctx.status) }
+                .onFailure { rethrowCancellation(it); ctx.status("Boss gear restore error: ${it.message}") }
+            return
+        }
         if (plan != null) {
             // Not locked: the coop plan already splits shared bank stacks between members, and
             // serializing made the last member start minutes late.

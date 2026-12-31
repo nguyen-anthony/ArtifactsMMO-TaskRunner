@@ -304,6 +304,11 @@ data class MemberPlan(
     val transitionCosts: Map<String, Int> = emptyMap(),
     /** One spare set of keys for re-entry after a restock trip. */
     val spareKeys: Map<String, Int> = emptyMap(),
+    /**
+     * Full planned gear (slot -> item), not just the [equip] delta. Provisioning and every resume
+     * re-equip any slot that drifted (gathering stat-gear swaps, event fights in between).
+     */
+    val loadout: Map<String, String> = emptyMap(),
 )
 
 /** Where an ephemeral event tile is (the map cache doesn't know about event overlays). */

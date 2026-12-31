@@ -7,7 +7,7 @@
   import { api } from '../lib/api'
   import { catalog } from '../lib/catalog'
   import SpecEditor from '../components/SpecEditor.svelte'
-  import type { ActiveEvent, Catalog, CharacterDto, CoopResult, StopCondition, TaskSpec } from '../lib/types'
+  import type { ActiveEvent, Catalog, CharacterDto, CoopOptions, CoopResult, StopCondition, TaskSpec } from '../lib/types'
   import { SKILLS } from '../lib/types'
 
   let mode = $state<'solo' | 'boss'>('solo')
@@ -100,11 +100,57 @@
 
   let coopResult = $state<CoopResult | null>(null)
   let planning = $state(false)
+  let deep = $state(false)
   const chosen = $derived(members.filter(Boolean))
+
+  // ── Loadout editor: member -> slot -> item ("" = empty) ──
+  const GEAR_SLOTS = ['weapon', 'shield', 'helmet', 'body_armor', 'leg_armor', 'boots', 'amulet', 'ring1', 'ring2',
+    'artifact1', 'artifact2', 'artifact3', 'rune']
+  const UTILITY_SLOTS = ['utility1', 'utility2']
+  let options = $state<CoopOptions>({})
+  let edit = $state<Record<string, Record<string, string>>>({})
+  let planned = $state<Record<string, Record<string, string>>>({})
+
+  function takeResult(r: CoopResult) {
+    coopResult = r
+    const next: Record<string, Record<string, string>> = {}
+    for (const name of Object.keys(r.plans)) {
+      next[name] = {}
+      for (const s of GEAR_SLOTS) next[name][s] = r.loadouts?.[name]?.[s] ?? ''
+      for (const s of UTILITY_SLOTS) next[name][s] = r.utilityLoadouts?.[name]?.[s] ?? ''
+    }
+    edit = next
+    planned = JSON.parse(JSON.stringify(next))
+  }
+  const edited = $derived(JSON.stringify(edit) !== JSON.stringify(planned))
+  /** Options for a cell, always including the current pick so the select can show it. */
+  function cellOptions(name: string, slot: string): string[] {
+    const list = options[name]?.[slot] ?? []
+    const cur = edit[name]?.[slot]
+    return cur && !list.includes(cur) ? [cur, ...list] : list
+  }
+  const loadOptions = () => api.coopOptions(chosen).then((o) => (options = o)).catch((e) => (error = e.message))
 
   async function planCoop() {
     planning = true; error = ''; coopResult = null
-    try { coopResult = await api.simCoop(chosen, bossCode, tank) } catch (e: any) { error = e.message } finally { planning = false }
+    try { takeResult(await api.simCoop(chosen, bossCode, tank, deep)); await loadOptions() }
+    catch (e: any) { error = e.message } finally { planning = false }
+  }
+
+  /** Simulate the edited loadouts (or, with no plan yet, everyone's current gear). */
+  async function evaluate(useEdits: boolean) {
+    planning = true; error = ''
+    try {
+      const gear: Record<string, Record<string, string>> = {}
+      const utils: Record<string, Record<string, string>> = {}
+      if (useEdits) for (const name of chosen) {
+        const row = edit[name] ?? {}
+        gear[name] = Object.fromEntries(GEAR_SLOTS.map((s) => [s, row[s] ?? '']))
+        utils[name] = Object.fromEntries(UTILITY_SLOTS.filter((s) => row[s]).map((s) => [s, row[s]]))
+      }
+      takeResult(await api.evaluateCoop(chosen, bossCode, tank, gear, utils))
+      if (!useEdits) await loadOptions()
+    } catch (e: any) { error = e.message } finally { planning = false }
   }
 
   async function createBoss() {
@@ -178,6 +224,9 @@
         </select>
       </label>
       <button onclick={planCoop} disabled={!bossCode || !members[0] || planning}>{planning ? 'Planning…' : 'Plan gear (co-op optimizer)'}</button>
+      <label title="Simulates ~400 gear changes instead of ~90 (several minutes)"><input type="checkbox" bind:checked={deep} /> Deep search (slower)</label>
+      <button onclick={() => evaluate(false)} disabled={!bossCode || !members[0] || planning}
+        title="Simulate everyone's current gear, then edit it below">Start from current gear</button>
     </div>
     {#if coopResult}
       <div class:error={!coopResult.winnable} class="coop-summary">
@@ -188,7 +237,34 @@
             You can still queue this group, but expect repeated losses.</div>
         {/if}
       </div>
-      <pre class="log">{JSON.stringify(coopResult.plans, null, 2)}</pre>
+      {#if Object.keys(edit).length}
+        <table class="loadouts">
+          <thead><tr><th>Slot</th>{#each Object.keys(edit) as name}<th>{name}{name === coopResult.tank ? ' (tank)' : ''}</th>{/each}</tr></thead>
+          <tbody>
+            {#each [...GEAR_SLOTS, ...UTILITY_SLOTS] as slot}
+              <tr>
+                <td>{slot}</td>
+                {#each Object.keys(edit) as name}
+                  <td class:changed={edit[name][slot] !== planned[name]?.[slot]}>
+                    <select bind:value={edit[name][slot]}>
+                      <option value="">— (keep equipped)</option>
+                      {#each cellOptions(name, slot) as code}<option value={code}>{code}</option>{/each}
+                    </select>
+                  </td>
+                {/each}
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+        <div class="row">
+          <button onclick={() => evaluate(true)} disabled={!edited || planning}>{planning ? 'Simulating…' : 'Re-simulate my changes'}</button>
+          {#if edited}
+            <button onclick={() => (edit = JSON.parse(JSON.stringify(planned)))}>Undo changes</button>
+            <span class="muted">Re-simulate to queue the edited loadouts.</span>
+          {/if}
+        </div>
+      {/if}
+      <details><summary>Plan JSON</summary><pre class="log">{JSON.stringify(coopResult.plans, null, 2)}</pre></details>
     {/if}
   {/if}
 
@@ -215,7 +291,7 @@
       <button class="primary" disabled={!spec || (multi && !picked.length)} onclick={createSolo}>
         {multi ? `Queue for ${picked.length} character${picked.length === 1 ? '' : 's'}` : 'Queue task'}</button>
     {:else}
-      <button class="primary" disabled={!bossCode || !members[0]} onclick={createBoss}>Queue boss group</button>
+      <button class="primary" disabled={!bossCode || !members[0] || (mode === 'boss' && edited)} onclick={createBoss}>Queue boss group</button>
     {/if}
     {#if message}<span>{message} — <a href="#/queue">view queue</a></span>{/if}
     {#if error}<span class="error">{error}</span>{/if}
@@ -227,4 +303,7 @@
   .coop-summary { font-size: 13px; }
   .coop-summary.error { color: #c0392b; }
   .coop-summary .warn { margin-top: 4px; font-weight: 600; }
+  .loadouts { border-collapse: collapse; font-size: 13px; }
+  .loadouts th, .loadouts td { padding: 2px 8px; text-align: left; }
+  .loadouts td.changed select { outline: 2px solid #e67e22; }
 </style>

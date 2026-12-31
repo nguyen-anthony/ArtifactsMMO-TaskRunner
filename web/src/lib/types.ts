@@ -17,11 +17,19 @@ export interface UtilityPlan { slot: string; itemCode: string; quantity: number;
 export interface CoopResult {
   tank: string; baselineWinRate: number; winRate: number; avgWinTurns: number
   winnable: boolean; plans: Record<string, MemberPlan>
+  /** member -> slot -> item code (full planned gear). */
+  loadouts?: Record<string, Record<string, string>>
+  /** member -> utility1/utility2 -> item code. */
+  utilityLoadouts?: Record<string, Record<string, string>>
 }
+/** member -> slot (gear slots + utility1/utility2) -> owned item codes. */
+export type CoopOptions = Record<string, Record<string, string[]>>
 
 export interface MemberPlan {
   equip?: EquipPlan[]; utilities?: UtilityPlan[]; reservePotions?: Record<string, number>
   foodCode?: string; foodQuantity?: number; transitionCosts?: Record<string, number>; spareKeys?: Record<string, number>
+  /** Full planned gear (slot -> item); restored on provision and resume. */
+  loadout?: Record<string, string>
 }
 export interface EventMap { x: number; y: number; layer: string }
 export type DropStrategy = 'COOK_AND_USE' | 'COOK_AND_BANK' | 'BANK_RAW'

@@ -48,6 +48,8 @@ class GroupFightTest {
             }
         }
         override suspend fun restock(character: String, task: TaskType.BossFight, status: (String) -> Unit) = true
+        val restored = mutableListOf<String>()
+        override suspend fun restoreGear(character: String, plan: MemberPlan, status: (String) -> Unit) { restored += character }
     }
 
     private class Settings : CharacterSettingsStore {
@@ -131,6 +133,17 @@ class GroupFightTest {
         advance(30_000)
         assertTrue(h.ops.fights.isEmpty())
         assertTrue(h.workers[0].status.value.message.startsWith("Waiting for group: 2/3"))
+    }
+
+    @Test
+    fun `a resumed member restores its boss gear instead of re-provisioning`() = runTest {
+        val h = Harness(this)
+        val g = h.queue.enqueueGroup(bossTask(), listOf(GroupSlot("alice"), GroupSlot("bob"), GroupSlot("carol")))!!
+        val slot = g.slots.first { it.assignedCharacter == "bob" }
+        val state = RunState().apply { prepared = true }
+        h.boss.start(ExecContext("bob", slot, TaskSpec.fromJson(slot.spec), state) {})
+        assertEquals(listOf("bob"), h.ops.restored)
+        assertTrue(h.ops.provisioned.isEmpty())
     }
 
     @Test

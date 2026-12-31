@@ -1,6 +1,7 @@
 package com.artifactsmmo.server.api
 
 import com.artifactsmmo.client.models.DataPage
+import com.artifactsmmo.core.task.CoopOptimizer
 import com.artifactsmmo.domain.task.EquipPlan
 import com.artifactsmmo.domain.task.MemberPlan
 import com.artifactsmmo.domain.task.UtilityPlan
@@ -52,7 +53,18 @@ data class LoadoutResponse(
     val equip: List<EquipPlan>, val utilities: List<UtilityPlan>,
 )
 
-@Serializable data class CoopRequest(val members: List<String>, val monsterCode: String, val tankOverride: String? = null)
+@Serializable data class CoopRequest(
+    val members: List<String>, val monsterCode: String, val tankOverride: String? = null,
+    /** Longer sim-guided gear search (~400 sims instead of ~90). */
+    val deep: Boolean = false,
+)
+
+/** Hand-edited group plan: member -> slot -> item code ("" = empty slot). */
+@Serializable data class CoopEvaluateRequest(
+    val members: List<String>, val monsterCode: String, val tankOverride: String? = null,
+    val loadouts: Map<String, Map<String, String>> = emptyMap(),
+    val utilities: Map<String, Map<String, String>> = emptyMap(),
+)
 @Serializable
 data class CoopResponse(
     val tank: String,
@@ -62,6 +74,28 @@ data class CoopResponse(
     /** False = not beatable with what the team currently owns (gear, inventory, bank, potions). */
     val winnable: Boolean,
     val plans: Map<String, MemberPlan>,
+    /** Full planned gear per member (slot -> item), for editing. */
+    val loadouts: Map<String, Map<String, String>> = emptyMap(),
+    /** Planned utilities per member (utility1/utility2 -> item). */
+    val utilityLoadouts: Map<String, Map<String, String>> = emptyMap(),
+)
+
+private fun CoopOptimizer.CoopOptimizationResult.toResponse() = CoopResponse(
+    tank = tankName,
+    baselineWinRate = baselineWinRate,
+    winRate = optimizedWinRate,
+    avgWinTurns = avgWinTurns,
+    winnable = winnable,
+    plans = participants.associate { p ->
+        p.characterName to MemberPlan(
+            equip = p.equipActions.map { EquipPlan(it.slot, it.itemCode, it.source) },
+            utilities = p.utilityActions.map { UtilityPlan(it.slot, it.itemCode, it.quantity, it.source) },
+            reservePotions = p.reservePotions, foodCode = p.foodCode, foodQuantity = p.foodQuantity,
+            transitionCosts = p.transitionCosts, spareKeys = p.spareKeys, loadout = p.targetLoadout,
+        )
+    },
+    loadouts = participants.associate { it.characterName to it.targetLoadout },
+    utilityLoadouts = participants.associate { p -> p.characterName to p.utilityActions.associate { it.slot to it.itemCode } },
 )
 
 /**
@@ -156,21 +190,34 @@ fun Route.contentAndSimRoutes(b: ApiBackend) {
     post("/sim/coop") {
         val e = b.engine ?: return@post call.respond(HttpStatusCode.ServiceUnavailable, ApiError("engine not running"))
         val req = call.receive<CoopRequest>()
-        val result = e.coop.optimizeForBossFight(req.members, req.monsterCode, req.tankOverride)
-        call.respond(CoopResponse(
-            tank = result.tankName,
-            baselineWinRate = result.baselineWinRate,
-            winRate = result.optimizedWinRate,
-            avgWinTurns = result.avgWinTurns,
-            winnable = result.winnable,
-            plans = result.participants.associate { p ->
-                p.characterName to MemberPlan(
-                    equip = p.equipActions.map { EquipPlan(it.slot, it.itemCode, it.source) },
-                    utilities = p.utilityActions.map { UtilityPlan(it.slot, it.itemCode, it.quantity, it.source) },
-                    reservePotions = p.reservePotions, foodCode = p.foodCode, foodQuantity = p.foodQuantity,
-                    transitionCosts = p.transitionCosts, spareKeys = p.spareKeys,
-                )
-            },
-        ))
+        val result = e.coop.optimizeForBossFight(
+            req.members, req.monsterCode, req.tankOverride,
+            refine = if (req.deep) CoopOptimizer.RefineEffort.DEEP else CoopOptimizer.RefineEffort.NORMAL,
+        )
+        call.respond(result.toResponse())
+    }
+
+    // Simulate + plan a hand-edited group loadout (400 with the reasons when it isn't possible).
+    post("/sim/coop/evaluate") {
+        val e = b.engine ?: return@post call.respond(HttpStatusCode.ServiceUnavailable, ApiError("engine not running"))
+        val req = call.receive<CoopEvaluateRequest>()
+        val loadouts = req.members.associateWith { name ->
+            CoopOptimizer.ManualLoadout(req.loadouts[name].orEmpty(), req.utilities[name].orEmpty())
+        }
+        val result = try {
+            e.coop.planWithLoadouts(req.members, req.monsterCode, req.tankOverride, loadouts)
+        } catch (ex: IllegalArgumentException) {
+            return@post call.respond(HttpStatusCode.BadRequest, ApiError(ex.message ?: "invalid loadout"))
+        }
+        call.respond(result.toResponse())
+    }
+
+    // Owned, usable items per member and slot (gear + utility1/utility2) for the loadout editor.
+    get("/sim/coop/options") {
+        val e = b.engine ?: return@get call.respond(HttpStatusCode.ServiceUnavailable, ApiError("engine not running"))
+        val members = call.request.queryParameters["members"].orEmpty().split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        if (members.isEmpty()) return@get call.respond(HttpStatusCode.BadRequest, ApiError("members required"))
+        call.respond(e.coop.loadoutOptions(members))
+
     }
 }

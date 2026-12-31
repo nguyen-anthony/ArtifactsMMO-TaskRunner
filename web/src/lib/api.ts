@@ -4,7 +4,7 @@
  */
 import type {
   Catalog, CharacterDto, CharacterProfile, CharacterSettings, LogLine, Me, MemberPlan, QueuedTask, RateWindow,
-  StopCondition, TaskEvent, TaskRequirements, TaskSpec, EquipPlan, UtilityPlan, Craftable, CoopResult, NpcItem,
+  StopCondition, TaskEvent, TaskRequirements, TaskSpec, EquipPlan, UtilityPlan, Craftable, CoopResult, CoopOptions, NpcItem,
   OfferingOverview, OfferingPreview, KnownLoadout, ToolKitConfig, ToolKitState, GearFocusConfig, FoodConfig,
   BankThreshold, ThresholdSettings, ThresholdsState, CleanupConfig, CleanupState, GePrice, ActiveEvent,
   GeOrdersPage, GeMarket, GeOrder, GeHistory, GePending, GeConfig, GeConfigState, TaskMasterConfig, DiscardConfig, SharedGearConfig, ItemTaskDef,
@@ -134,6 +134,11 @@ export const api = {
   simLoadout: (character: string, monsterCode: string) =>
     request<{ baselineWinRate: number; winRate: number; equip: EquipPlan[]; utilities: UtilityPlan[] }>(
       'POST', '/sim/loadout', { character, monsterCode }),
-  simCoop: (members: string[], monsterCode: string, tankOverride?: string) =>
-    request<CoopResult>('POST', '/sim/coop', { members, monsterCode, tankOverride: tankOverride || undefined }),
+  simCoop: (members: string[], monsterCode: string, tankOverride?: string, deep = false) =>
+    request<CoopResult>('POST', '/sim/coop', { members, monsterCode, tankOverride: tankOverride || undefined, deep }),
+  evaluateCoop: (members: string[], monsterCode: string, tankOverride: string | undefined,
+    loadouts: Record<string, Record<string, string>>, utilities: Record<string, Record<string, string>>) =>
+    request<CoopResult>('POST', '/sim/coop/evaluate', { members, monsterCode, tankOverride: tankOverride || undefined, loadouts, utilities }),
+  coopOptions: (members: string[]) =>
+    request<CoopOptions>('GET', `/sim/coop/options?members=${encodeURIComponent(members.join(','))}`),
 }
