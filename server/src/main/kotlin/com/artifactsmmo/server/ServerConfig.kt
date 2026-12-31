@@ -23,6 +23,8 @@ data class ServerConfig(
     val artifactsApiUrl: String = DEFAULT_API_URL,
     /** Realtime WebSocket URL matching [artifactsApiUrl]. */
     val artifactsRealtimeUrl: String = DEFAULT_REALTIME_URL,
+    /** Where game images are cached on disk (inside the data volume in Docker). */
+    val imageCacheDir: String = "cache/images",
 ) {
     companion object {
         const val DEFAULT_API_URL = "https://api.artifactsmmo.com"
@@ -57,6 +59,7 @@ data class ServerConfig(
             cookieSecure = env["COOKIE_SECURE"]?.lowercase() != "false",
             artifactsApiUrl = env["ARTIFACTS_API_URL"]?.takeIf { it.isNotBlank() }?.trimEnd('/') ?: DEFAULT_API_URL,
             artifactsRealtimeUrl = env["ARTIFACTS_REALTIME_URL"]?.takeIf { it.isNotBlank() } ?: DEFAULT_REALTIME_URL,
+            imageCacheDir = env["IMAGE_CACHE_DIR"]?.takeIf { it.isNotBlank() } ?: "cache/images",
         )
     }
 }

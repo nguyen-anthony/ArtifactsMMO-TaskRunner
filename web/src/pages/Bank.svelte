@@ -1,19 +1,22 @@
-<!-- Bank contents with a search box, plus quick "withdraw to character" and API rate usage. -->
+<!--
+  Bank: searchable image grid of the bank (the main view), an item card for actions, gold/account
+  actions in a menu, and restock/cleanup/auto-sell rules in a side drawer.
+-->
 <script lang="ts">
   import { api } from '../lib/api'
   import { catalog } from '../lib/catalog'
   import { live } from '../lib/live.svelte'
-  import BankThresholds from '../components/BankThresholds.svelte'
-  import BankCleanup from '../components/BankCleanup.svelte'
+  import { prefs } from '../lib/prefs.svelte'
+  import { ITEM_CATEGORIES, itemCategory, itemImage, shortQty, type ItemCategory } from '../lib/images'
+  import BankAutomationDrawer, { type AutomationTab } from '../components/BankAutomationDrawer.svelte'
+  import BankItemCard from '../components/BankItemCard.svelte'
   import GeSellDialog from '../components/GeSellDialog.svelte'
-  import GeRules from '../components/GeRules.svelte'
-  import type { CharacterDto, RateWindow } from '../lib/types'
+  import type { BankThreshold, CharacterDto, ThresholdStatus } from '../lib/types'
 
   let thresholdEdit = $state<string | null>(null)
   let selling = $state<string | null>(null)
 
   let items = $state<{ code: string; quantity: number }[]>([])
-  let rates = $state<Record<string, RateWindow[]>>({})
   let characters = $state<CharacterDto[]>([])
   let filter = $state('')
   let target = $state('')
@@ -92,15 +95,7 @@
       message = `Queued gold withdraw task #${t.id}`
     } catch (e: any) { error = e.message }
   }
-  const loadRates = () => api.rates().then((r) => (rates = r.buckets)).catch(() => {})
-  loadRates()
-  $effect(() => { const t = setInterval(loadRates, 5000); return () => clearInterval(t) })
-
-  // $derived recomputes only when `items` or `filter` change.
-  const shown = $derived(items.filter((i) => i.code.includes(filter.toLowerCase())))
-
-  async function withdraw(code: string) {
-    const q = Number(prompt(`Withdraw how many ${code} to ${target}?`, '1'))
+  async function withdraw(code: string, q: number) {
     if (!q) return
     try {
       const t = await api.createTask({ spec: { kind: 'bank_withdraw', itemCode: code, quantity: q }, assignedCharacter: target, priority: Number(taskPriority) || 60 })
@@ -113,8 +108,10 @@
   let recyclable = $state<Record<string, { name: string; craftSkill: string }>>({})
   let itemNames = $state<Record<string, string>>({})
   let consumables = $state<Set<string>>(new Set())
+  let itemTypes = $state<Record<string, string>>({})
   catalog().then((c) => {
     itemNames = Object.fromEntries(c.items.map((i) => [i.code, i.name]))
+    itemTypes = Object.fromEntries(c.items.map((i) => [i.code, i.type]))
     consumables = new Set(c.items.filter((i) => i.type === 'consumable').map((i) => i.code))
     recyclable = Object.fromEntries(
       c.items.filter((i) => i.craftSkill && RECYCLABLE.has(i.craftSkill))
@@ -122,11 +119,9 @@
     )
   }).catch(() => {})
 
-  async function recycle(code: string, have: number) {
+  async function recycle(code: string, q: number) {
     const info = recyclable[code]
-    if (!info) return
-    const q = Math.min(Number(prompt(`Recycle how many ${info.name} (bank has ${have}) with ${target}?`, String(have))), have)
-    if (!q || q < 1) return
+    if (!info || !q || q < 1) return
     try {
       const t = await api.createTask({
         spec: { kind: 'bank_recycle', itemCode: code, itemName: info.name, quantity: q, craftSkill: info.craftSkill },
@@ -136,9 +131,8 @@
     } catch (e: any) { error = e.message }
   }
 
-  async function useItem(code: string, have: number) {
+  async function useItem(code: string, q: number) {
     const name = itemNames[code] ?? code
-    const q = Math.min(Number(prompt(`Use how many ${name} (bank has ${have}) with ${target}?`, String(have))), have)
     if (!q || q < 1) return
     try {
       const t = await api.createTask({
@@ -149,82 +143,187 @@
     } catch (e: any) { error = e.message }
   }
 
-  const windowLabel = (ms: number) => (ms >= 3_600_000 ? '/h' : ms >= 60_000 ? '/min' : '/s')
+  // ── Grid: search, category, sort ──
+  let category = $state<ItemCategory | 'All'>('All')
+  let sort = $state<'category' | 'name' | 'quantity'>('category')
+  let searchBox = $state<HTMLInputElement | null>(null)
+  const nameOf = (code: string) => itemNames[code] ?? code
+  const catOf = (code: string) => itemCategory(itemTypes[code])
+  const counts = $derived(items.reduce<Record<string, number>>((m, i) => { const c = catOf(i.code); m[c] = (m[c] ?? 0) + 1; return m }, {}))
+  const shown = $derived.by(() => {
+    const q = filter.trim().toLowerCase()
+    const list = items.filter((i) => (category === 'All' || catOf(i.code) === category) &&
+      (!q || i.code.includes(q.replace(/\s+/g, '_')) || nameOf(i.code).toLowerCase().includes(q)))
+    const byName = (a: { code: string }, b: { code: string }) => nameOf(a.code).localeCompare(nameOf(b.code))
+    if (sort === 'name') return list.sort(byName)
+    if (sort === 'quantity') return list.sort((a, b) => b.quantity - a.quantity)
+    return list.sort((a, b) => ITEM_CATEGORIES.indexOf(catOf(a.code)) - ITEM_CATEGORIES.indexOf(catOf(b.code)) || byName(a, b))
+  })
+
+  // "/" focuses the search box (unless typing somewhere already).
+  function onkeydown(e: KeyboardEvent) {
+    const t = e.target as HTMLElement
+    if (e.key === '/' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName)) { e.preventDefault(); searchBox?.focus() }
+  }
+
+  // ── Markers: restock thresholds and GE auto-sell rules ──
+  let thresholds = $state<Record<string, BankThreshold>>({})
+  let thresholdStatus = $state<Record<string, ThresholdStatus>>({})
+  let sellRules = $state<Set<string>>(new Set())
+  const loadMarkers = () => {
+    api.thresholds().then((t) => {
+      thresholds = Object.fromEntries(t.rules.map((r) => [r.itemCode, r]))
+      thresholdStatus = t.statuses
+    }).catch(() => {})
+    api.geConfig().then((g) => (sellRules = new Set(g.config.sellRules.filter((r) => r.enabled).map((r) => r.itemCode)))).catch(() => {})
+  }
+  $effect(() => { live.bankTick; loadMarkers() })
+  const below = (code: string, qty: number) => { const t = thresholds[code]; return !!t?.enabled && qty < t.minQuantity }
+
+  // ── Item card and automation drawer ──
+  let opened = $state<string | null>(null)
+  const openedItem = $derived(opened ? items.find((i) => i.code === opened) ?? null : null)
+  let drawer = $state(false)
+  let drawerTab = $state<AutomationTab>('restock')
+  function openAutomation(tab: AutomationTab, code: string | null = null) {
+    drawerTab = tab
+    thresholdEdit = code
+    opened = null
+    drawer = true
+  }
+  function closeAutomation() { drawer = false; loadMarkers() }
 </script>
 
-<div class="panel" style="margin-bottom:12px">
-  <strong>API rate usage</strong>
-  <div class="row">
-    {#each Object.entries(rates) as [bucket, windows]}
-      <div><span class="muted">{bucket}</span> {windows.map((w) => `${w.used}/${w.limit}${windowLabel(w.windowMillis)}`).join(' · ')}</div>
-    {/each}
-  </div>
-</div>
+<svelte:window {onkeydown} />
 
-<div class="panel" style="margin-bottom:12px">
-  <div class="row" style="justify-content:space-between">
-    <strong>Gold — bank: {bankGold ?? '…'} · characters: {carriedGold}</strong>
-    <div class="row">
-      <label title="Priority for gold deposit/withdraw tasks (shared with the Priority box below)">Priority <input type="number" style="width:60px" bind:value={taskPriority} /></label>
-      <button onclick={() => depositGold(characters.filter((c) => (c.gold ?? 0) > 0).map((c) => c.name))}
-              disabled={!characters.some((c) => (c.gold ?? 0) > 0)}>Deposit all characters' gold</button>
-      <button onclick={withdrawGold} disabled={!target}>Withdraw to {target || '…'}</button>
-      <button onclick={loadGold} title="Refresh gold">↻</button>
+<div class="bar panel">
+  <div class="row top">
+    <input class="search" bind:this={searchBox} bind:value={filter} placeholder="Search items…  ( / )" aria-label="Search items" />
+    <div class="summary">
+      <span>{items.length} / {bankInfo?.slots ?? '…'} slots</span>
+      <details class="menu">
+        <summary>{(bankGold ?? 0).toLocaleString()} gold <span class="muted">+ {carriedGold.toLocaleString()} carried</span></summary>
+        <div class="panel dropdown">
+          <div class="row">
+            <button onclick={() => depositGold(characters.filter((c) => (c.gold ?? 0) > 0).map((c) => c.name))}
+                    disabled={!characters.some((c) => (c.gold ?? 0) > 0)}>Deposit everyone's gold</button>
+            <button onclick={withdrawGold} disabled={!target}>Withdraw to {target || '…'}</button>
+            <button onclick={loadGold} title="Refresh gold">↻</button>
+          </div>
+          <table class="compact">
+            <tbody>
+              {#each characters as c (c.name)}
+                <tr><td>{c.name}</td><td>{(c.gold ?? 0).toLocaleString()}</td>
+                  <td>{#if (c.gold ?? 0) > 0}<button class="small" onclick={() => depositGold([c.name])}>Deposit</button>{/if}</td></tr>
+              {/each}
+            </tbody>
+          </table>
+          {#if bankInfo}
+            <div class="row">
+              <button onclick={buyExpansion} disabled={!target}
+                      title="{bankInfo.expansions} expansions so far">Buy bank expansion ({bankInfo.nextExpansionCost.toLocaleString()} gold)</button>
+              <button onclick={exchangeCoins} disabled={!target || (items.find((i) => i.code === 'tasks_coin')?.quantity ?? 0) < COINS_PER_EXCHANGE}
+                      title="Trade tasks coins at the Task Master for random rewards; rewards go to the bank">Exchange tasks coins</button>
+            </div>
+          {/if}
+          <label title="Priority of the tasks queued from this page">Task priority <input type="number" style="width:70px" bind:value={taskPriority} /></label>
+        </div>
+      </details>
+      <label class="inline">Acting as
+        <select bind:value={target}>{#each characters as c (c.name)}<option>{c.name}</option>{/each}</select>
+      </label>
+      <button onclick={() => openAutomation('restock')}>⚙ Automation</button>
     </div>
   </div>
-  {#if bankInfo}
-    <div class="row">
-      <span>Bank slots: {items.length} / {bankInfo.slots} ({bankInfo.expansions} expansions) · next expansion {bankInfo.nextExpansionCost.toLocaleString()} gold</span>
-      <button onclick={buyExpansion} disabled={!target}
-              title="Queue a task for the selected character to buy a 20-slot bank expansion">Buy expansion with {target || '…'}</button>
-      <button onclick={exchangeCoins} disabled={!target || (items.find((i) => i.code === 'tasks_coin')?.quantity ?? 0) < COINS_PER_EXCHANGE}
-              title="Trade tasks coins at the Task Master for random rewards (gems, crystals, …); rewards go to the bank">Exchange tasks coins with {target || '…'}</button>
-    </div>
-  {/if}
-  <div class="row">
-    {#each characters as c}
-      <span>{c.name}: {c.gold ?? '?'}
-        {#if (c.gold ?? 0) > 0}<button class="small" onclick={() => depositGold([c.name])}>Deposit</button>{/if}
-      </span>
-    {/each}
-  </div>
-</div>
-
-<BankThresholds bind:editCode={thresholdEdit} characters={characters.map((c) => c.name)} />
-
-<BankCleanup {target} />
-
-<GeRules mode="sell" />
-
-<div class="row" style="margin-bottom:12px">
-  <label>Search <input bind:value={filter} placeholder="item code" /></label>
-  <label>Character
-    <select bind:value={target}>{#each characters as c}<option>{c.name}</option>{/each}</select>
-  </label>
-  <label title="Priority for Withdraw/Recycle/Use and gold tasks">Priority <input type="number" style="width:60px" bind:value={taskPriority} /></label>
-  {#if message}<span>{message}</span>{/if}
-  {#if error}<span class="error">{error}</span>{/if}
-</div>
-
-<div class="panel">
-  <table>
-    <thead><tr><th>Item</th><th>Quantity</th><th></th></tr></thead>
-    <tbody>
-      {#each shown as i (i.code)}
-        <tr><td>{i.code}</td><td>{i.quantity}</td><td>
-          <button onclick={() => withdraw(i.code)}>Withdraw</button>
-          {#if recyclable[i.code]}<button onclick={() => recycle(i.code, i.quantity)}>Recycle</button>{/if}
-          {#if consumables.has(i.code)}<button onclick={() => useItem(i.code, i.quantity)}>Use</button>{/if}
-          <button onclick={() => (selling = i.code)}>Sell on GE</button>
-          <button onclick={() => { thresholdEdit = i.code; window.scrollTo({ top: 0, behavior: 'smooth' }) }}>Threshold</button>
-        </td></tr>
+  <div class="row filters">
+    <div class="chips">
+      <button class:active={category === 'All'} onclick={() => (category = 'All')}>All <span class="muted">{items.length}</span></button>
+      {#each ITEM_CATEGORIES as c (c)}
+        {#if counts[c]}<button class:active={category === c} onclick={() => (category = c)}>{c} <span class="muted">{counts[c]}</span></button>{/if}
       {/each}
-    </tbody>
-  </table>
+    </div>
+    <div class="row">
+      <label class="inline">Sort
+        <select bind:value={sort}><option value="category">Category</option><option value="name">Name</option><option value="quantity">Quantity</option></select>
+      </label>
+      <div class="chips" title="Tile size">
+        <button class:active={prefs.bankTileSize === 48} onclick={() => (prefs.bankTileSize = 48)}>Compact</button>
+        <button class:active={prefs.bankTileSize === 64} onclick={() => (prefs.bankTileSize = 64)}>Comfortable</button>
+      </div>
+    </div>
+  </div>
+  {#if message}<div>{message}</div>{/if}
+  {#if error}<div class="error">{error}</div>{/if}
 </div>
+
+<div class="tiles" style="--tile:{prefs.bankTileSize}px">
+  {#each shown as i (i.code)}
+    {@const t = thresholds[i.code]}
+    <button class="tile" class:selected={opened === i.code} onclick={() => (opened = i.code)}
+            title="{nameOf(i.code)}: {i.quantity.toLocaleString()}{t ? ` · restock below ${t.minQuantity}` : ''}{sellRules.has(i.code) ? ' · auto-sell' : ''}">
+      <img src={itemImage(i.code)} alt={nameOf(i.code)} loading="lazy" width={prefs.bankTileSize - 8} height={prefs.bankTileSize - 8} />
+      <span class="qty">{shortQty(i.quantity)}</span>
+      {#if t}<span class="dot" class:low={below(i.code, i.quantity)} class:queued={thresholdStatus[i.code]?.state === 'queued'}></span>{/if}
+      {#if sellRules.has(i.code)}<span class="tag">GE</span>{/if}
+    </button>
+  {:else}
+    <p class="muted">{items.length ? 'No items match.' : 'Loading…'}</p>
+  {/each}
+</div>
+
+{#if openedItem}
+  <BankItemCard code={openedItem.code} name={nameOf(openedItem.code)} quantity={openedItem.quantity} {target}
+    canRecycle={!!recyclable[openedItem.code]} canUse={consumables.has(openedItem.code)}
+    threshold={thresholds[openedItem.code] ?? null}
+    onwithdraw={(q) => { withdraw(openedItem.code, q); opened = null }}
+    onrecycle={(q) => { recycle(openedItem.code, q); opened = null }}
+    onuse={(q) => { useItem(openedItem.code, q); opened = null }}
+    onsell={() => { selling = openedItem.code; opened = null }}
+    onthreshold={() => openAutomation('restock', openedItem.code)}
+    onclose={() => (opened = null)} />
+{/if}
+
+{#if drawer}
+  <BankAutomationDrawer bind:tab={drawerTab} bind:editCode={thresholdEdit} characters={characters.map((c) => c.name)} {target}
+    onclose={closeAutomation} />
+{/if}
 
 {#if selling}
   <GeSellDialog code={selling} name={itemNames[selling] ?? selling} have={items.find((i) => i.code === selling)?.quantity ?? 0}
     characters={characters.map((c) => c.name)} bind:target bind:priority={taskPriority}
     onclose={() => (selling = null)} onqueued={(m) => (message = m)} />
 {/if}
+
+<style>
+  .bar { position: sticky; top: 0; z-index: 5; margin-bottom: 12px; display: flex; flex-direction: column; gap: 8px; }
+  .top { justify-content: space-between; align-items: center; }
+  .search { flex: 1; min-width: 220px; font-size: 15px; padding: 8px 10px; }
+  .summary { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .inline { flex-direction: row; align-items: center; gap: 6px; }
+  .filters { justify-content: space-between; align-items: center; }
+  .chips { display: flex; gap: 4px; flex-wrap: wrap; }
+  .chips button { border-radius: 14px; padding: 3px 10px; font-size: 13px; }
+  .chips button.active { border-color: var(--accent); color: var(--accent); }
+  .menu { position: relative; }
+  .menu summary { cursor: pointer; list-style: none; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; }
+  .menu summary::-webkit-details-marker { display: none; }
+  .dropdown { position: absolute; right: 0; top: calc(100% + 4px); z-index: 6; width: 360px; display: flex; flex-direction: column; gap: 8px; }
+  .compact td { padding: 3px 6px; }
+  .small { font-size: 12px; }
+
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, var(--tile)); gap: 6px; }
+  .tile {
+    position: relative; width: var(--tile); height: var(--tile); padding: 0; display: flex; align-items: center; justify-content: center;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 6px;
+  }
+  .tile:hover, .tile.selected { border-color: var(--accent); }
+  .tile img { image-rendering: pixelated; object-fit: contain; }
+  .qty {
+    position: absolute; right: 3px; bottom: 1px; font-size: 11px; font-weight: 600;
+    text-shadow: 0 0 3px #000, 0 0 3px #000;
+  }
+  .dot { position: absolute; left: 4px; top: 4px; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+  .dot.low { background: var(--bad); }
+  .dot.queued { background: var(--warn); }
+  .tag { position: absolute; right: 2px; top: 1px; font-size: 8px; color: var(--accent); font-weight: 700; }
+</style>

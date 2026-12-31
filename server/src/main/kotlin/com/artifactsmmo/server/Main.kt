@@ -3,6 +3,8 @@ package com.artifactsmmo.server
 import com.artifactsmmo.server.api.ApiBackend
 import com.artifactsmmo.server.api.ApiError
 import com.artifactsmmo.server.api.ApiJson
+import com.artifactsmmo.server.api.ImageCache
+import com.artifactsmmo.server.api.imageRoutes
 import com.artifactsmmo.server.api.BadRequest
 import com.artifactsmmo.server.api.LoginThrottle
 import com.artifactsmmo.server.api.RequireSession
@@ -58,6 +60,7 @@ fun Application.module(
     dataSource: DataSource?,
     backend: ApiBackend? = null,
     config: ServerConfig = ServerConfig.fromEnv(emptyMap()),
+    images: ImageCache = ImageCache(java.nio.file.Path.of(config.imageCacheDir), ImageCache.http()),
 ) {
     install(ContentNegotiation) { json(ApiJson) }
     install(CallLogging) { filter { !it.request.path().startsWith("/api/stream") } }
@@ -102,6 +105,7 @@ fun Application.module(
                 toolKitRoutes(backend)
                 thresholdRoutes(backend)
                 progressionRoutes(backend)
+                imageRoutes(images)
             }
         }
     }

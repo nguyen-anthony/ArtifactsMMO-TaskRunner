@@ -7,6 +7,7 @@
   import { live } from '../lib/live.svelte'
   import { ago } from '../lib/format'
   import CharacterDrawer from '../components/CharacterDrawer.svelte'
+  import RateUsage from '../components/RateUsage.svelte'
   import type { CharacterDto, CharacterProfile } from '../lib/types'
 
   let characters = $state<CharacterDto[]>([])
@@ -48,6 +49,8 @@
 </script>
 
 {#if error}<p class="error">{error}</p>{/if}
+
+<RateUsage />
 
 <div class="grid">
   {#each characters as c (c.name)}

@@ -61,3 +61,5 @@ hs_err_pid*.log
 
 ## docs reference
 docs_reference/
+# Game image cache (server)
+cache/

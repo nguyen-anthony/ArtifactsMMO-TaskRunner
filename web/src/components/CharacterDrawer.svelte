@@ -9,7 +9,7 @@
     profile: CharacterProfile | null; loading?: boolean; error?: string; onclose: () => void
   } = $props()
 
-  const IMG = 'https://artifactsmmo.com/images'
+  const IMG = '/api/images'
   const SLOTS = [
     'weapon', 'shield', 'helmet', 'body_armor', 'leg_armor', 'boots', 'ring1', 'ring2', 'amulet',
     'rune', 'bag', 'artifact1', 'artifact2', 'artifact3', 'utility1', 'utility2',
