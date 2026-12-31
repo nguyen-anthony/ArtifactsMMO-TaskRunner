@@ -12,6 +12,7 @@
   import { live, connectStream, disconnectStream } from './lib/live.svelte'
   import Login from './pages/Login.svelte'
   import Home from './pages/Home.svelte'
+  import MapPage from './pages/Map.svelte'
   import Configs from './pages/Configs.svelte'
   import Bank from './pages/Bank.svelte'
   import Logs from './pages/Logs.svelte'
@@ -24,6 +25,7 @@
   // Map of route -> component. The nav bar is generated from this too.
   const pages = {
     home: { title: 'Home', component: Home },
+    map: { title: 'Map', component: MapPage },
     progression: { title: 'Progression', component: Progression },
     configs: { title: 'Events & raids', component: Configs },
     offerings: { title: 'Offerings', component: Offerings },
@@ -40,7 +42,7 @@
 
   /** Pages folded into Home keep working as links; #/new opens Home's New task drawer. */
   const ALIASES: Record<string, Route> = { dashboard: 'home', queue: 'home', characters: 'home', new: 'home' }
-  const rawRoute = () => location.hash.replace(/^#\/?/, '')
+  const rawRoute = () => location.hash.replace(/^#\/?/, '').split('?')[0]
   // Declared after ALIASES/rawRoute: currentRoute() reads them during initialisation.
   let route = $state<Route>(currentRoute())
   let openNew = $state(rawRoute() === 'new')

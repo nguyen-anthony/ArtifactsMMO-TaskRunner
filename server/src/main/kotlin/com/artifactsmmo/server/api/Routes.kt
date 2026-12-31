@@ -33,6 +33,7 @@ import io.ktor.server.sessions.sessions
 import io.ktor.server.sessions.set
 import io.ktor.server.sse.sse
 import io.ktor.sse.ServerSentEvent
+import com.artifactsmmo.engine.map.CharacterPosition
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -273,7 +274,8 @@ fun Route.apiRoutes(b: ApiBackend) {
     }
 
     // ── Live stream (Server-Sent Events) ───────────────────────────────────
-    // Events: `worker` (WorkerStatus), `task` ({id}), `log` (LogDto), `control` ({paused}), `bank` ({seq}).
+    // Events: `worker` (WorkerStatus), `task` ({id}), `log` (LogDto), `control` ({paused}), `bank` ({seq}),
+    // `position` (CharacterPosition: current snapshot first, then each change).
     // The browser keeps one EventSource open and applies these to its stores.
     sse("/stream") {
         val out = Channel<ServerSentEvent>(capacity = 512)
@@ -291,6 +293,8 @@ fun Route.apiRoutes(b: ApiBackend) {
                     launch { flow.drop(1).collect { emit("worker", WorkerStatusSerializer, it) } }
                 }
                 launch { e.logger.live.collect { emit("log", LogDto.serializer(), it.toDto()) } }
+                e.positions.snapshot().forEach { emit("position", CharacterPosition.serializer(), it) }
+                launch { e.positions.updates.collect { emit("position", CharacterPosition.serializer(), it) } }
                 launch { e.control.fatalReason.drop(1).collect { emit("control", ControlDto.serializer(), ControlDto(it)) } }
                 // Bank contents change live (WebSocket deltas); tell the UI at most once a
                 // second so pickers showing "max craftable" can refresh.

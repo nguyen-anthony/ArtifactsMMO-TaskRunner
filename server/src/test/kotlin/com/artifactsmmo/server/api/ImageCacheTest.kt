@@ -47,6 +47,6 @@ class ImageCacheTest {
     @Test fun `rejects unsafe paths`() = runTest {
         val cache = ImageCache(Files.createTempDirectory("img"), { _, _ -> png })
         assertFailsWith<IllegalArgumentException> { cache.get("items", "../secret") }
-        assertFailsWith<IllegalArgumentException> { cache.get("maps", "x") }
+        assertFailsWith<IllegalArgumentException> { cache.get("logs", "x") }
     }
 }

@@ -68,7 +68,9 @@ class ContentCache(private val contentService: ContentService) {
         mapFile: File = File("all_maps.json"),
     ) {
         completedAchievements = completedAchievementCodes
-        val raw = loadMapFile(mapFile) ?: fetchMapsFromApi()
+        val fromFile = loadMapFile(mapFile)
+        mapDataDateMillis = if (fromFile != null) mapFile.lastModified().takeIf { it > 0 } else System.currentTimeMillis()
+        val raw = fromFile ?: fetchMapsFromApi()
         rawMaps = raw
         setMaps(accessibleTiles(raw, completedAchievementCodes))
     }
@@ -76,6 +78,21 @@ class ContentCache(private val contentService: ContentService) {
     /** Every tile from the last [preWarmMaps], including achievement-locked ones. */
     @Volatile
     private var rawMaps: List<MapInfo> = emptyList()
+
+    /** When the map data was produced (the map file's date, or the API fetch time). */
+    @Volatile
+    var mapDataDateMillis: Long? = null
+        private set
+
+    /** Every tile (all layers, including blocked and locked ones) for the map view. */
+    fun allTiles(): List<MapInfo> = rawMaps
+
+    /** Achievements the account still needs to enter [tile]. */
+    fun missingAchievements(tile: MapInfo): List<String> =
+        tile.access.conditions.orEmpty().filter { it.operator == "achievement_unlocked" && it.code !in completedAchievements }.map { it.code }
+
+    /** Map ids the account can enter now (the routing tile set). */
+    fun accessibleMapIds(): Set<Int> = allMaps.mapTo(HashSet()) { it.mapId }
 
     /**
      * Re-filter the tiles after achievements changed (e.g. clean_the_lab unlocked the Rosenblood

@@ -65,7 +65,7 @@ class ImageCache(
     }
 
     companion object {
-        val KINDS = setOf("items", "monsters", "resources", "npcs", "characters", "effects")
+        val KINDS = setOf("items", "monsters", "resources", "npcs", "characters", "effects", "maps")
         private val CODE = Regex("^[a-z0-9_]{1,64}$")
         const val BASE_URL = "https://artifactsmmo.com/images"
 

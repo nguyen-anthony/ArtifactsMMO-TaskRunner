@@ -144,6 +144,9 @@ class ApiTransport(
     val characterCache: CharacterCache = CharacterCache(clock = clock),
     val stats: RequestStats = RequestStats(clock = clock),
 ) {
+    /** Called with every character position seen in a response (map tracking). Must be cheap. */
+    @Volatile var sightingListener: ((List<com.artifactsmmo.client.gateway.CharacterSighting>) -> Unit)? = null
+
     /**
      * Executes the request and returns the raw successful response body.
      *
@@ -235,6 +238,9 @@ class ApiTransport(
         if (!text.contains("cooldown_expiration")) return emptySet()
         val root = runCatching { json.parseToJsonElement(text) }.getOrNull() as? JsonObject ?: return emptySet()
         cooldowns.observe(root["data"])
+        sightingListener?.let { l ->
+            runCatching { com.artifactsmmo.client.gateway.CharacterSighting.from(root["data"], stamp).takeIf { it.isNotEmpty() }?.let(l) }
+        }
         return characterCache.observe(root["data"], stamp)
     }
 

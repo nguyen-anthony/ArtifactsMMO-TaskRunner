@@ -543,3 +543,20 @@ export interface CampaignCombat {
   loadout?: Record<string, string> | null; predictedWinRate?: number | null
   fights: number; fightsSinceProgress: number; pendingFight: boolean
 }
+
+/** Mirrors server `MapTileDto` (GET /api/map). access: open | locked | blocked. */
+export interface MapTile {
+  id: number; x: number; y: number; layer: MapLayer; name: string; skin: string
+  access: 'open' | 'locked' | 'blocked'
+  contentType?: string | null; contentCode?: string | null
+  transition?: { x: number; y: number; layer: MapLayer } | null
+  missing?: string[]
+}
+export type MapLayer = 'overworld' | 'underground' | 'interior'
+export interface MapData { dataDateMillis: number | null; tiles: MapTile[] }
+/** Mirrors engine `CharacterPosition` (SSE `position`, GET /api/map/positions). */
+export interface CharacterPosition {
+  character: string; x: number; y: number; layer: MapLayer; skin?: string | null
+  fromX?: number | null; fromY?: number | null; fromLayer?: MapLayer | null
+  reason?: string | null; startedAt?: string | null; expiresAt?: string | null; updatedAtMillis: number
+}

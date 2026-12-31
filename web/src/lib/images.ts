@@ -1,5 +1,5 @@
 /** Game images, served and disk-cached by our backend (never fetched from the game by the browser). */
-export const imageUrl = (kind: 'items' | 'monsters' | 'resources' | 'npcs' | 'characters' | 'effects', code: string) =>
+export const imageUrl = (kind: 'items' | 'monsters' | 'resources' | 'npcs' | 'characters' | 'effects' | 'maps', code: string) =>
   `/api/images/${kind}/${code}.png`
 
 export const itemImage = (code: string) => imageUrl('items', code)

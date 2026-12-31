@@ -17,6 +17,8 @@
   const busiest = $derived(Math.max(0, ...Object.values(rates).flat().map(pct)))
 </script>
 
+<svelte:window onclick={() => (expanded = false)} onkeydown={(e) => e.key === 'Escape' && (expanded = false)} />
+
 {#if compact && Object.keys(rates).length}
   <div class="compact">
     <button class="pill" title="Busiest game API limit" onclick={(e) => { e.stopPropagation(); expanded = !expanded }}>
@@ -25,8 +27,12 @@
   </div>
 {/if}
 {#if (!compact || expanded) && Object.keys(rates).length}
-  <div class="panel rates" class:pop={compact}>
-    <strong>Game API usage</strong>
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+  <div class="panel rates" class:pop={compact} onclick={(e) => e.stopPropagation()}>
+    <div class="title">
+      <strong>Game API usage</strong>
+      {#if compact}<button class="close" onclick={() => (expanded = false)} title="Close (Esc)">✕</button>{/if}
+    </div>
     <div class="buckets">
       {#each Object.entries(rates) as [bucket, windows] (bucket)}
         <div class="bucket">
@@ -45,6 +51,8 @@
 {/if}
 
 <style>
+  .title { display: flex; justify-content: space-between; align-items: center; }
+  .close { padding: 0 8px; }
   .compact { position: relative; display: inline-block; }
   .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
   .mini { width: 48px; height: 6px; background: var(--bg); border-radius: 3px; overflow: hidden; display: inline-block; }

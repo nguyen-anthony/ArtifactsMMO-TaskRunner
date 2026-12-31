@@ -56,4 +56,16 @@ class ToolEffectsTest {
         name = code, code = code, level = level, type = "weapon", subtype = "tool", description = "",
         effects = effects.map { SimpleEffect(it.first, it.second, "") }, tradeable = true
     )
+
+    @Test
+    fun `alchemy gloves are a crafting tool for alchemy (potions)`() {
+        val void = tool("voidstone_gloves", 50, "alchemy_gathering" to -70, "alchemy_crafting" to -70)
+        val adam = tool("adamantite_gloves", 50, "alchemy_gathering" to -60, "alchemy_crafting" to -60)
+        assertTrue("alchemy" in ToolEffects.CRAFTING_TOOL_SKILLS)
+        assertEquals(70, ToolEffects.reduction(void, "alchemy"))
+        assertEquals("alchemy", ToolEffects.skillOf(void))
+        assertEquals(void, listOf(adam, void).maxWithOrNull(ToolEffects.comparator("alchemy")))
+        // A crafting-only alchemy tool would still count.
+        assertTrue(ToolEffects.isToolFor(tool("future_gloves", 50, "alchemy_crafting" to -30), "alchemy"))
+    }
 }
