@@ -3,6 +3,7 @@ package com.artifactsmmo.engine.worker
 import com.artifactsmmo.client.ArtifactsApiException
 import com.artifactsmmo.domain.queue.NewTask
 import com.artifactsmmo.domain.queue.StopCondition
+import com.artifactsmmo.domain.queue.TaskEdit
 import com.artifactsmmo.domain.queue.TaskRequirements
 import com.artifactsmmo.domain.queue.TaskSource
 import com.artifactsmmo.domain.queue.TaskStatus
@@ -223,5 +224,62 @@ class CharacterWorkerTest {
         advance(10_000)
         assertEquals(TaskStatus.PENDING, h.queue.get(t.id)!!.status)
         assertEquals(WorkerState.DISABLED, h.worker.status.value.state)
+    }
+
+    @Test
+    fun `raising the count stop condition mid-run keeps the task going`() = runTest {
+        val h = Harness(this)
+        val t = h.queue.enqueue(gather("forever", stop = StopCondition.Count(4)))!!
+        start(h)
+        advance(2_500)
+        h.queue.edit(t.id, TaskEdit(stopCondition = StopCondition.Count(8)))
+        advance(20_000)
+        assertEquals(TaskStatus.COMPLETED, h.queue.get(t.id)!!.status)
+        assertEquals(8, h.queue.get(t.id)!!.checkpoint!!["gathers"]!!.jsonPrimitive.intOrNull)
+        assertTrue(h.queue.events(t.id, 200).any { it.kind == "edited" && it.message == "stop count 4 -> count 8" })
+    }
+
+    @Test
+    fun `lowering the count below progress completes the task`() = runTest {
+        val h = Harness(this)
+        val t = h.queue.enqueue(gather("forever", stop = StopCondition.Count(100)))!!
+        start(h)
+        advance(5_500)
+        h.queue.edit(t.id, TaskEdit(stopCondition = StopCondition.Count(2)))
+        advance(1_500)
+        assertEquals(TaskStatus.COMPLETED, h.queue.get(t.id)!!.status)
+    }
+
+    @Test
+    fun `raising a waiting task's priority preempts the running one`() = runTest {
+        val h = Harness(this)
+        val running = h.queue.enqueue(gather("forever", priority = 50))!!
+        start(h)
+        advance(1_500)
+        val waiting = h.queue.enqueue(gather("forever", priority = 10))!!
+        advance(1_500)
+        assertEquals(TaskStatus.RUNNING, h.queue.get(running.id)!!.status)
+        h.queue.edit(waiting.id, TaskEdit(priority = 90))
+        advance(2_000)
+        assertEquals(TaskStatus.SUSPENDED, h.queue.get(running.id)!!.status)
+        assertEquals(TaskStatus.RUNNING, h.queue.get(waiting.id)!!.status)
+    }
+
+    @Test
+    fun `peekNext shows the eligible next task, else the filler`() = runTest {
+        val h = Harness(this)
+        h.queue.enqueue(gather("forever", priority = 50))
+        start(h)
+        advance(1_000)
+        assertNull(h.worker.peekNext().task, "the running task is not 'next'")
+        h.queue.enqueue(gather("forever", priority = 40, req = TaskRequirements(minSkillLevels = mapOf("mining" to 99))))
+        val next = h.queue.enqueue(gather("three", priority = 30))!!
+        assertEquals(next.id, h.worker.peekNext().task?.id, "skips tasks the character can't take")
+
+        h.settings.put(CharacterSettings("alice", filler = gather("forever")))
+        h.queue.cancel(next.id)
+        val w = h.worker.peekNext()
+        assertNull(w.task)
+        assertEquals("forever", (w.filler as TaskSpec.Gather).resourceCode)
     }
 }

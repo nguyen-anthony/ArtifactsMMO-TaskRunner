@@ -84,6 +84,11 @@ export interface QueuedTask {
   attempts: number; notBeforeMillis?: number; expiresAtMillis?: number; createdAtMillis: number; updatedAtMillis: number
 }
 
+/** Mirrors domain `TaskEdit` (PATCH /api/tasks/{id}). */
+export interface TaskEdit { priority?: number; stopCondition?: StopCondition; clearStopCondition?: boolean }
+/** Mirrors engine `NextWork` (GET /api/characters/next). */
+export interface NextWork { task?: QueuedTask | null; filler?: TaskSpec | null; disabled?: boolean }
+
 export interface TaskEvent { id: number; taskId: number; character?: string; kind: string; message?: string; createdAtMillis: number }
 
 export interface RunState {

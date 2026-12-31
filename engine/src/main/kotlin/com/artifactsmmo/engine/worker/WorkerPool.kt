@@ -29,6 +29,9 @@ class WorkerPool(
 ) {
     val statuses: Map<String, StateFlow<WorkerStatus>> = workers.associate { it.character to it.status }
 
+    /** Each character's likely next work (see [CharacterWorker.peekNext]). */
+    suspend fun next(): Map<String, NextWork> = workers.associate { it.character to it.peekNext() }
+
     fun start(scope: CoroutineScope): Job = scope.launch {
         // Single instance => anything still claimed belongs to a dead process.
         runCatching { queue.recoverStale(0) }

@@ -128,6 +128,12 @@ class FakeTaskQueue(private val clock: () -> Long) : TaskQueue {
         ids.forEach { mutate(it, "cancelled", reason) { t -> t.copy(status = TaskStatus.CANCELLED, lastError = reason) } }
     }
 
+    override suspend fun edit(taskId: Long, edit: com.artifactsmmo.domain.queue.TaskEdit): QueuedTask? {
+        val ids = mutex.withLock { rows.values.filter { (it.id == taskId || it.groupId == taskId) && live(it) }.map { it.id } }
+        ids.forEach { id -> mutate(id, "edited", rows[id]?.let(edit::describe)) { edit.applyTo(it) } }
+        return get(taskId)?.takeIf { live(it) }
+    }
+
     override suspend fun group(groupId: Long): GroupState? = mutex.withLock {
         val all = rows.values.filter { it.groupId == groupId }
         val parent = all.firstOrNull { it.groupRole == GroupRole.GROUP } ?: return@withLock null

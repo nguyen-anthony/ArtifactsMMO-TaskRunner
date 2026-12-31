@@ -1,6 +1,6 @@
 <!--
   Root component: decides between the login screen and the app, and does hash-based routing
-  (#/dashboard, #/queue, ...). Hash routing needs no server config: Caddy just serves
+  (#/home, #/bank, ...). Old links (#/dashboard, #/queue, #/characters, #/new) open Home. Hash routing needs no server config: Caddy just serves
   index.html and the part after '#' never reaches the server.
 
   Svelte 5 runes used here:
@@ -11,10 +11,7 @@
   import { api, setUnauthorizedHandler } from './lib/api'
   import { live, connectStream, disconnectStream } from './lib/live.svelte'
   import Login from './pages/Login.svelte'
-  import Dashboard from './pages/Dashboard.svelte'
-  import Queue from './pages/Queue.svelte'
-  import NewTask from './pages/NewTask.svelte'
-  import Characters from './pages/Characters.svelte'
+  import Home from './pages/Home.svelte'
   import Configs from './pages/Configs.svelte'
   import Bank from './pages/Bank.svelte'
   import Logs from './pages/Logs.svelte'
@@ -26,10 +23,7 @@
 
   // Map of route -> component. The nav bar is generated from this too.
   const pages = {
-    dashboard: { title: 'Dashboard', component: Dashboard },
-    queue: { title: 'Queue', component: Queue },
-    new: { title: 'New task', component: NewTask },
-    characters: { title: 'Characters', component: Characters },
+    home: { title: 'Home', component: Home },
     progression: { title: 'Progression', component: Progression },
     configs: { title: 'Events & raids', component: Configs },
     offerings: { title: 'Offerings', component: Offerings },
@@ -45,11 +39,17 @@
   let engineRunning = $state(true)
   let route = $state<Route>(currentRoute())
 
+  /** Pages folded into Home keep working as links; #/new opens Home's New task drawer. */
+  const ALIASES: Record<string, Route> = { dashboard: 'home', queue: 'home', characters: 'home', new: 'home' }
+  const rawRoute = () => location.hash.replace(/^#\/?/, '')
+  let openNew = $state(rawRoute() === 'new')
+  let newTick = $state(0) // re-mounts Home so each visit to #/new opens the drawer
+
   function currentRoute(): Route {
-    const r = location.hash.replace(/^#\/?/, '') as Route
-    return r in pages ? r : 'dashboard'
+    const r = rawRoute()
+    return r in pages ? (r as Route) : ALIASES[r] ?? 'home'
   }
-  window.addEventListener('hashchange', () => (route = currentRoute()))
+  window.addEventListener('hashchange', () => { openNew = rawRoute() === 'new'; if (openNew) newTick++; route = currentRoute() })
 
   // Any 401 from the API means the session expired: drop back to login.
   setUnauthorizedHandler(() => { loggedIn = false; disconnectStream() })
@@ -97,7 +97,11 @@
     </div>
   {/if}
 
-  <main><Page /></main>
+  <main>
+    {#key newTick}
+      {#if route === 'home'}<Home {openNew} />{:else}<Page />{/if}
+    {/key}
+  </main>
 {/if}
 
 <style>

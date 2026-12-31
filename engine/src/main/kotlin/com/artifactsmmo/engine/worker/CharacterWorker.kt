@@ -7,6 +7,7 @@ import com.artifactsmmo.client.utils.CharacterUtils
 import com.artifactsmmo.core.task.TransitionConditionUnsatisfiableException
 import com.artifactsmmo.domain.queue.QueuedTask
 import com.artifactsmmo.domain.queue.TaskSource
+import com.artifactsmmo.domain.queue.NewTask
 import com.artifactsmmo.domain.task.TaskSpec
 import com.artifactsmmo.engine.queue.TaskQueue
 import kotlinx.coroutines.CancellationException
@@ -183,6 +184,22 @@ class CharacterWorker(
         return null
     }
 
+    /**
+     * What this character would claim after its current task, using the same rules as claiming
+     * (eligibility, approvals), or the filler when nothing qualifies. Read-only.
+     */
+    suspend fun peekNext(): NextWork {
+        val cfg = runCatching { settings.get(character) }.getOrElse { rethrowCancellation(it); CharacterSettings(character) }
+        if (!cfg.enabled) return NextWork(disabled = true)
+        val current = _status.value.taskId
+        val snap = runCatching { view.snapshot(character) }.getOrElse { rethrowCancellation(it); return NextWork(filler = cfg.filler?.let(::fillerSpec)) }
+        val next = queue.candidates(character, limit = 20, whileBusy = true)
+            .firstOrNull { it.id != current && taskAllowed(it) && TaskRules.eligible(it, snap, cfg) }
+        return NextWork(task = next, filler = if (next == null) cfg.filler?.let(::fillerSpec) else null)
+    }
+
+    private fun fillerSpec(t: NewTask): TaskSpec? = runCatching { TaskSpec.fromJson(t.spec) }.getOrNull()
+
     // ── Running ─────────────────────────────────────────────────────────────
 
     private suspend fun runTask(task: QueuedTask) = coroutineScope {
@@ -225,7 +242,9 @@ class CharacterWorker(
         data class Suspend(val reason: String) : End()
     }
 
-    private suspend fun execute(task: QueuedTask, executor: TaskExecutor, ctx: ExecContext): End {
+    private suspend fun execute(claimed: QueuedTask, executor: TaskExecutor, ctx: ExecContext): End {
+        // Re-read on each control check so user edits (priority, stop condition) take effect mid-run.
+        var task = claimed
         var errors = 0
         var lastSave = clock()
         var lastControl = clock()
@@ -242,7 +261,10 @@ class CharacterWorker(
             if (controlDirty || clock() - lastControl >= config.controlCheckMillis) {
                 controlDirty = false
                 lastControl = clock()
-                controlDecision(task)?.let { return it }
+                when (val d = controlDecision(task)) {
+                    is Control.Stop -> return d.end
+                    is Control.Go -> task = d.task
+                }
             }
             control.fatalReason.value?.let { return End.Suspend("paused: $it") }
 
@@ -303,20 +325,27 @@ class CharacterWorker(
         }
     }
 
-    /** Returns an End if the task must stop now (cancelled / preempted), else null. */
-    private suspend fun controlDecision(task: QueuedTask): End? {
-        val current = queue.get(task.id) ?: return End.Cancelled
-        if (current.status.isTerminal) return End.Cancelled
+    private sealed interface Control {
+        data class Stop(val end: End) : Control
+        /** Keep running with the latest stored [task] (it may have been edited). */
+        data class Go(val task: QueuedTask) : Control
+    }
+
+    /** Stop if the task must end now (cancelled / preempted / disabled), else continue with its latest version. */
+    private suspend fun controlDecision(running: QueuedTask): Control {
+        val stored = queue.get(running.id) ?: return Control.Stop(End.Cancelled)
+        if (stored.status.isTerminal) return Control.Stop(End.Cancelled)
+        val task = running.copy(priority = stored.priority, stopCondition = stored.stopCondition)
         val cfg = runCatching { settings.get(character) }.getOrElse { rethrowCancellation(it); CharacterSettings(character) }
-        if (!cfg.enabled) return End.Suspend("character disabled")
+        if (!cfg.enabled) return Control.Stop(End.Suspend("character disabled"))
 
         // Preempt only for strictly higher-priority, eligible work. `whileBusy` skips the
         // one-task-per-character rule, which would otherwise hide everything while we run.
         val better = queue.candidates(character, limit = 5, whileBusy = true).filter { it.priority > task.priority && it.id != task.id }
-        if (better.isEmpty()) return null
+        if (better.isEmpty()) return Control.Go(task)
         val snap = view.snapshot(character)
-        val winner = better.firstOrNull { taskAllowed(it) && TaskRules.eligible(it, snap, cfg) } ?: return null
-        return End.Suspend("preempted by task ${winner.id} (${winner.type}, priority ${winner.priority})")
+        val winner = better.firstOrNull { taskAllowed(it) && TaskRules.eligible(it, snap, cfg) } ?: return Control.Go(task)
+        return Control.Stop(End.Suspend("preempted by task ${winner.id} (${winner.type}, priority ${winner.priority})"))
     }
 
     private suspend fun finish(task: QueuedTask, executor: TaskExecutor, ctx: ExecContext, end: End) {

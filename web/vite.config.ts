@@ -7,7 +7,13 @@ import { svelte } from '@sveltejs/vite-plugin-svelte'
 export default defineConfig({
   plugins: [svelte()],
   server: {
-    // VITE_API_TARGET points a second dev UI at another backend (e.g. a beta instance on :8081).
-    proxy: { '/api': { target: process.env.VITE_API_TARGET ?? 'http://localhost:8080', changeOrigin: false } },
+    // VITE_API_TARGET points a dev UI at another backend: a beta instance on :8081, or the home
+    // PC over Tailscale (https://<pc>.<tailnet>.ts.net). Remote targets need their own Host header.
+    proxy: {
+      '/api': {
+        target: process.env.VITE_API_TARGET ?? 'http://localhost:8080',
+        changeOrigin: !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(process.env.VITE_API_TARGET ?? 'http://localhost'),
+      },
+    },
   },
 })

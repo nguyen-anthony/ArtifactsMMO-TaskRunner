@@ -37,6 +37,14 @@ interface CharacterSettingsStore {
     suspend fun put(settings: CharacterSettings)
 }
 
+/** A character's likely next work: a queued [task], else its [filler] spec; [disabled] = won't run anything. */
+@kotlinx.serialization.Serializable
+data class NextWork(
+    val task: com.artifactsmmo.domain.queue.QueuedTask? = null,
+    val filler: com.artifactsmmo.domain.task.TaskSpec? = null,
+    val disabled: Boolean = false,
+)
+
 /** Pure eligibility / stop-condition rules, kept separate so they're easy to test. */
 object TaskRules {
     fun eligible(task: QueuedTask, char: CharacterSnapshot, settings: CharacterSettings): Boolean {

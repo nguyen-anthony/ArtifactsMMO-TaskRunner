@@ -158,7 +158,8 @@ Config is stored in `config_entries`, keyed by kind and document key (`E:engine/
 
 ## 7. Web UI (`web/`)
 
-- **Pages:** Dashboard (character cards and drawer), Queue, New Task, Characters, Bank (thresholds, cleanup, recycle/use/delete, GE sell), Grand Exchange, Offerings, Tool kit (most configs), Loadouts (cached optimizer results), Configs (events/raids), Progression, Logs.
+- **Pages:** Home (character cards with likely-next work and a ⋯ menu for enable/default task, the queue with in-place priority and stop-condition edits via `PATCH /api/tasks/{id}`, and the New task drawer; `#/dashboard`, `#/queue`, `#/characters`, `#/new` redirect here), Bank (image grid, item card, automation drawer), Grand Exchange, Offerings, Tool kit (most configs), Loadouts (cached optimizer results), Configs (events/raids), Progression, Logs.
+- **Task edits:** a running worker re-reads its task on every queue change, so edited priority and stop conditions apply within seconds. Amounts stored inside a spec (craft N, withdraw N, GE buy N) are not editable. `GET /api/characters/next` uses the workers' own claim rules.
 - **New Task:**
   - Builds any spec.
   - "Several characters…" creates one task per character.

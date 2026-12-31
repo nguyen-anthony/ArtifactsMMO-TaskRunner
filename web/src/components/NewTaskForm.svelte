@@ -2,6 +2,7 @@
   Create a task (solo) or a boss group. Solo tasks go to one character, "any eligible", or one
   assigned copy per character for "Several characters";
   boss groups pick 1-3 members, optionally run the co-op optimizer, then enqueue a group.
+  With `fillerFor`, it edits that character's default (filler) task instead of queueing.
 -->
 <script lang="ts">
   import { api } from '../lib/api'
@@ -10,13 +11,21 @@
   import type { ActiveEvent, Catalog, CharacterDto, CoopOptions, CoopResult, StopCondition, TaskSpec } from '../lib/types'
   import { SKILLS } from '../lib/types'
 
-  let mode = $state<'solo' | 'boss'>('solo')
+  let { initialCharacter = '', fillerFor = null, mode = $bindable('solo'), onqueued = () => {} }: {
+    initialCharacter?: string
+    /** Edit this character's default task instead of queueing one. */
+    fillerFor?: CharacterDto | null
+    mode?: 'solo' | 'boss'
+    onqueued?: (message: string) => void
+  } = $props()
   let characters = $state<CharacterDto[]>([])
   api.characters().then((c) => (characters = c))
 
   // ── Solo ──
-  let spec = $state<TaskSpec | null>(null)
-  let assigned = $state('')
+  // svelte-ignore state_referenced_locally
+  let spec = $state<TaskSpec | null>(fillerFor?.settings.filler ?? null)
+  // svelte-ignore state_referenced_locally
+  let assigned = $state(fillerFor?.name ?? initialCharacter)
   let priority = $state(50)
   let stopKind = $state<'none' | 'count' | 'skill_level' | 'minutes'>('none')
   let stopCount = $state(100)
@@ -63,10 +72,22 @@
           ids.push(t.id)
         }
         message = `Queued ${ids.length} tasks (${ids.map((id, i) => `#${id} ${picked[i]}`).join(', ')})`
+        onqueued(message)
         return
       }
       const t = await api.createTask({ spec, priority, assignedCharacter: assigned || undefined, stopCondition: stopCondition(), expiresAtMillis })
       message = `Queued task #${t.id}`
+      onqueued(message)
+    } catch (e: any) { error = e.message }
+  }
+
+  async function saveFiller() {
+    if (!fillerFor || !spec) return
+    error = ''
+    try {
+      await api.saveSettings(fillerFor.name, { ...fillerFor.settings, filler: spec })
+      message = `Saved ${fillerFor.name}'s default task`
+      onqueued(message)
     } catch (e: any) { error = e.message }
   }
 
@@ -168,18 +189,23 @@
         priority, stopCondition: stopCondition(), expiresAtMillis: ev?.expiresAtMillis,
       })
       message = `Queued boss group for ${chosen.join(', ')}`
+      onqueued(message)
     } catch (e: any) { error = e.message }
   }
 </script>
 
-<div class="row" style="margin-bottom:12px">
-  <button class:primary={mode === 'solo'} onclick={() => (mode = 'solo')}>Task</button>
-  <button class:primary={mode === 'boss'} onclick={() => (mode = 'boss')}>Boss group</button>
-</div>
+{#if !fillerFor}
+  <div class="tabs" role="tablist">
+    <button role="tab" aria-selected={mode === 'solo'} class:active={mode === 'solo'} onclick={() => (mode = 'solo')}>Task</button>
+    <button role="tab" aria-selected={mode === 'boss'} class:active={mode === 'boss'} onclick={() => (mode = 'boss')}>Boss group</button>
+  </div>
+{:else}
+  <p class="muted">Runs when {fillerFor.name} has nothing queued.</p>
+{/if}
 
-<div class="panel stack">
-  {#if mode === 'solo'}
-    <div class="row">
+<div class="stack">
+  {#if mode === 'solo' || fillerFor}
+    {#if !fillerFor}<div class="row">
       <label>Character
         <select bind:value={assigned}>
           <option value="">Any eligible</option>
@@ -196,7 +222,7 @@
         <button onclick={() => (picked = [])}>None</button>
         <span class="muted">One task per character{picked.length ? ` (${picked.length})` : ''}; fights optimise gear per character.</span>
       {/if}
-    </div>
+    </div>{/if}
     <!-- `character`: whose gear "Optimize gear" uses. `who`: that character's levels, used
          to filter the pickers (none selected = "Any eligible" = only unreachable content hidden).
          With several characters, `who` is the weakest of them on every level. -->
@@ -268,38 +294,51 @@
     {/if}
   {/if}
 
-  <div class="row">
-    <label>Priority <input type="number" bind:value={priority} style="width:80px" /></label>
-    <label>Stop when
-      <select bind:value={stopKind}>
-        <option value="none">Never (until cancelled)</option>
-        <option value="count">After N (gathers / wins / crafts)</option>
-        <option value="skill_level">Skill reaches level</option>
-        <option value="minutes">After N minutes</option>
-      </select>
-    </label>
-    {#if stopKind === 'count'}<label>N <input type="number" bind:value={stopCount} /></label>{/if}
-    {#if stopKind === 'skill_level'}
-      <label>Skill <select bind:value={stopSkill}><option>combat</option>{#each SKILLS as s}<option>{s}</option>{/each}</select></label>
-      <label>Level <input type="number" bind:value={stopLevel} /></label>
-    {/if}
-    {#if stopKind === 'minutes'}<label>Minutes <input type="number" bind:value={stopMinutes} /></label>{/if}
-  </div>
+  {#if !fillerFor}
+    <details class="advanced">
+      <summary>Advanced: priority {priority}{stopKind === 'none' ? '' : ' · stop condition set'}</summary>
+      <div class="row">
+        <label>Priority <input type="number" min="0" max="100" bind:value={priority} style="width:80px" /></label>
+        <label>Stop when
+          <select bind:value={stopKind}>
+            <option value="none">Never (until cancelled)</option>
+            <option value="count">After N (gathers / wins / crafts)</option>
+            <option value="skill_level">Skill reaches level</option>
+            <option value="minutes">After N minutes</option>
+          </select>
+        </label>
+        {#if stopKind === 'count'}<label>N <input type="number" bind:value={stopCount} /></label>{/if}
+        {#if stopKind === 'skill_level'}
+          <label>Skill <select bind:value={stopSkill}><option>combat</option>{#each SKILLS as s}<option>{s}</option>{/each}</select></label>
+          <label>Level <input type="number" bind:value={stopLevel} /></label>
+        {/if}
+        {#if stopKind === 'minutes'}<label>Minutes <input type="number" bind:value={stopMinutes} /></label>{/if}
+      </div>
+    </details>
+  {/if}
 
-  <div class="row">
-    {#if mode === 'solo'}
+  <div class="row footer">
+    {#if fillerFor}
+      <button class="primary" disabled={!spec} onclick={saveFiller}>Save default task</button>
+    {:else if mode === 'solo'}
       <button class="primary" disabled={!spec || (multi && !picked.length)} onclick={createSolo}>
         {multi ? `Queue for ${picked.length} character${picked.length === 1 ? '' : 's'}` : 'Queue task'}</button>
     {:else}
-      <button class="primary" disabled={!bossCode || !members[0] || (mode === 'boss' && edited)} onclick={createBoss}>Queue boss group</button>
+      <button class="primary" disabled={!bossCode || !members[0] || edited} onclick={createBoss}>Queue boss group</button>
     {/if}
-    {#if message}<span>{message} — <a href="#/queue">view queue</a></span>{/if}
+    {#if message}<span>{message}</span>{/if}
     {#if error}<span class="error">{error}</span>{/if}
   </div>
 </div>
 
 <style>
   .stack { display: flex; flex-direction: column; gap: 16px; }
+  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 12px; }
+  .tabs button { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none; }
+  .tabs button.active { border-bottom-color: var(--accent); color: var(--accent); }
+  .advanced summary { cursor: pointer; color: var(--muted); }
+  .advanced .row { margin-top: 8px; }
+  .footer { position: sticky; bottom: 0; background: var(--panel); padding: 8px 0; }
   .coop-summary { font-size: 13px; }
   .coop-summary.error { color: #c0392b; }
   .coop-summary .warn { margin-top: 4px; font-weight: 600; }

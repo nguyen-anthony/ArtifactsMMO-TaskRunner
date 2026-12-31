@@ -181,6 +181,40 @@ data class TaskEvent(
     val createdAtMillis: Long,
 )
 
+/**
+ * A user edit to an unfinished task (and its whole group). Null fields stay as they are;
+ * [clearStopCondition] removes the stop condition.
+ */
+@Serializable
+data class TaskEdit(
+    val priority: Int? = null,
+    val stopCondition: StopCondition? = null,
+    val clearStopCondition: Boolean = false,
+) {
+    fun isEmpty() = priority == null && stopCondition == null && !clearStopCondition
+
+    /** "priority 50 -> 80; stop count 2000 -> 3000" for the task history. */
+    fun describe(before: QueuedTask): String = buildList {
+        if (priority != null && priority != before.priority) add("priority ${before.priority} -> $priority")
+        if (stopCondition != null && stopCondition != before.stopCondition) add("stop ${label(before.stopCondition)} -> ${label(stopCondition)}")
+        if (clearStopCondition && before.stopCondition != null) add("stop ${label(before.stopCondition)} -> none")
+    }.joinToString("; ").ifEmpty { "no change" }
+
+    fun applyTo(t: QueuedTask): QueuedTask = t.copy(
+        priority = priority ?: t.priority,
+        stopCondition = if (clearStopCondition) null else stopCondition ?: t.stopCondition,
+    )
+
+    companion object {
+        fun label(s: StopCondition?): String = when (s) {
+            null -> "none"
+            is StopCondition.Count -> "count ${s.target}"
+            is StopCondition.SkillLevel -> "${s.skill} level ${s.level}"
+            is StopCondition.Until -> "until ${java.time.Instant.ofEpochMilli(s.epochMillis)}"
+        }
+    }
+}
+
 /** Filter for listing tasks in the UI/API. */
 data class TaskFilter(
     val statuses: Set<TaskStatus> = emptySet(),

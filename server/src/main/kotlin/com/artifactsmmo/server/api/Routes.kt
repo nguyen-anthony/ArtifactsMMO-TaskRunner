@@ -9,6 +9,8 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import com.artifactsmmo.domain.queue.GroupRole
 import com.artifactsmmo.domain.queue.NewTask
+import com.artifactsmmo.domain.queue.StopCondition
+import com.artifactsmmo.domain.queue.TaskEdit
 import com.artifactsmmo.domain.queue.TaskFilter
 import com.artifactsmmo.domain.queue.TaskSource
 import com.artifactsmmo.domain.queue.TaskStatus
@@ -22,6 +24,7 @@ import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
+import io.ktor.server.routing.patch
 import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.server.routing.route
@@ -130,6 +133,21 @@ fun Route.apiRoutes(b: ApiBackend) {
             call.respond(t)
         }
         get("/{id}/events") { call.respond(b.queue.events(call.id())) }
+        // Edit priority / stop condition of an unfinished task (a group slot edits the whole group).
+        patch("/{id}") {
+            val edit = call.receive<TaskEdit>()
+            if (edit.isEmpty()) return@patch call.badRequest("nothing to change")
+            edit.priority?.let { if (it !in 0..100) return@patch call.badRequest("priority must be 0-100") }
+            when (val s = edit.stopCondition) {
+                is StopCondition.Count -> if (s.target < 1) return@patch call.badRequest("count must be at least 1")
+                is StopCondition.SkillLevel -> if (s.level !in 1..50) return@patch call.badRequest("level must be 1-50")
+                else -> {}
+            }
+            val t = b.queue.get(call.id()) ?: return@patch call.respond(HttpStatusCode.NotFound, ApiError("no such task"))
+            if (t.status.isTerminal) return@patch call.badRequest("task already finished")
+            b.queue.edit(t.groupId ?: t.id, edit)
+            call.respond(b.queue.get(t.id) ?: t)
+        }
         get("/{id}/group") {
             val t = b.queue.get(call.id()) ?: return@get call.respond(HttpStatusCode.NotFound, ApiError("no such task"))
             val g = t.groupId?.let { b.queue.group(it) } ?: return@get call.respond(HttpStatusCode.NotFound, ApiError("not a group task"))
@@ -157,6 +175,11 @@ fun Route.apiRoutes(b: ApiBackend) {
                     }
                 }.awaitAll()
             })
+        }
+        // What each character will likely do next (same rules the workers use to claim).
+        get("/next") {
+            val e = b.engine ?: return@get call.engineDown()
+            call.respond(runCatching { e.pool.next() }.getOrElse { emptyMap() })
         }
         // Full game state of every character in one upstream call (dashboard stats drawer preload).
         get("/profiles") {

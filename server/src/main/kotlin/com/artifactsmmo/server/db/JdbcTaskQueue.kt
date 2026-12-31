@@ -6,6 +6,7 @@ import com.artifactsmmo.domain.queue.GroupState
 import com.artifactsmmo.domain.queue.NewTask
 import com.artifactsmmo.domain.queue.QueuedTask
 import com.artifactsmmo.domain.queue.StopCondition
+import com.artifactsmmo.domain.queue.TaskEdit
 import com.artifactsmmo.domain.queue.TaskEvent
 import com.artifactsmmo.domain.queue.TaskFilter
 import com.artifactsmmo.domain.queue.TaskRequirements
@@ -267,6 +268,30 @@ class JdbcTaskQueue(
     }
 
     // ── Reading ─────────────────────────────────────────────────────────────
+
+    override suspend fun edit(taskId: Long, edit: TaskEdit): QueuedTask? = tx { c ->
+        val rows = c.prepareStatement(
+            "select $COLUMNS from tasks t where (t.id = ? or t.group_id = ?) and t.status not in ('completed','failed','cancelled') for update"
+        ).use { ps ->
+            ps.setLong(1, taskId); ps.setLong(2, taskId)
+            ps.executeQuery().use { rs -> buildList { while (rs.next()) add(map(rs)) } }
+        }
+        for (before in rows) {
+            val after = edit.applyTo(before)
+            // Listing priority (even unchanged) fires the task_changed trigger, which wakes workers.
+            c.prepareStatement("update tasks set priority = ?, stop_condition = ?::jsonb where id = ?").use { ps ->
+                ps.setInt(1, after.priority)
+                ps.setString(2, after.stopCondition?.let { json.encodeToString(StopCondition.serializer(), it) })
+                ps.setLong(3, before.id)
+                ps.executeUpdate()
+            }
+            event(c, before.id, null, "edited", edit.describe(before))
+        }
+        if (rows.none { it.id == taskId }) null
+        else c.prepareStatement("select $COLUMNS from tasks t where t.id = ?").use {
+            it.setLong(1, taskId); it.executeQuery().use { rs -> if (rs.next()) map(rs) else null }
+        }
+    }
 
     override suspend fun get(taskId: Long): QueuedTask? = tx { c ->
         c.prepareStatement("select $COLUMNS from tasks t where t.id = ?").use {

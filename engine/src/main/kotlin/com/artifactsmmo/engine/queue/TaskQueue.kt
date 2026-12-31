@@ -4,6 +4,7 @@ import com.artifactsmmo.domain.queue.GroupSlot
 import com.artifactsmmo.domain.queue.GroupState
 import com.artifactsmmo.domain.queue.NewTask
 import com.artifactsmmo.domain.queue.QueuedTask
+import com.artifactsmmo.domain.queue.TaskEdit
 import com.artifactsmmo.domain.queue.TaskEvent
 import com.artifactsmmo.domain.queue.TaskFilter
 import kotlinx.coroutines.flow.Flow
@@ -56,6 +57,13 @@ interface TaskQueue {
     suspend fun suspend(taskId: Long, checkpoint: JsonObject?, reason: String)
 
     suspend fun cancel(taskId: Long, reason: String = "cancelled")
+
+    /**
+     * Applies [edit] to an unfinished task, and to every slot when [taskId] is a group parent.
+     * Records an "edited" event and wakes workers. Returns the updated task, or null when the
+     * task is missing or already finished.
+     */
+    suspend fun edit(taskId: Long, edit: TaskEdit): QueuedTask? = throw UnsupportedOperationException("edit not supported")
 
     // ── Groups ──────────────────────────────────────────────────────────────
     suspend fun group(groupId: Long): GroupState?
