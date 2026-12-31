@@ -37,11 +37,12 @@
 
   let loggedIn = $state<boolean | null>(null) // null = still checking
   let engineRunning = $state(true)
-  let route = $state<Route>(currentRoute())
 
   /** Pages folded into Home keep working as links; #/new opens Home's New task drawer. */
   const ALIASES: Record<string, Route> = { dashboard: 'home', queue: 'home', characters: 'home', new: 'home' }
   const rawRoute = () => location.hash.replace(/^#\/?/, '')
+  // Declared after ALIASES/rawRoute: currentRoute() reads them during initialisation.
+  let route = $state<Route>(currentRoute())
   let openNew = $state(rawRoute() === 'new')
   let newTick = $state(0) // re-mounts Home so each visit to #/new opens the drawer
 
