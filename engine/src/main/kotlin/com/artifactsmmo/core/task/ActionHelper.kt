@@ -4,6 +4,7 @@ import com.artifactsmmo.client.ArtifactsMMOClient
 import com.artifactsmmo.client.ArtifactsApiException
 import com.artifactsmmo.client.models.Character
 import com.artifactsmmo.client.models.EquipmentRequest
+import com.artifactsmmo.client.models.GEHistoryEntry
 import com.artifactsmmo.client.models.GrandExchangeOrder
 import com.artifactsmmo.client.models.MapInfo
 import com.artifactsmmo.client.models.NPCItem
@@ -95,6 +96,10 @@ class ActionHelper(
 
     /** Task Master item-task skip list (loaded by the engine). */
     @Volatile var taskMasterConfig: TaskMasterConfig = TaskMasterConfig()
+    /** Persistent GE spend for the Task Master buy shortcut (set by the engine). */
+    @Volatile var taskMasterGeLedger: TaskMasterGeLedger = TaskMasterGeLedger.InMemory()
+    /** Serializes read-check-write of [taskMasterGeLedger] across workers. */
+    internal val taskMasterGeLock = kotlinx.coroutines.sync.Mutex()
 
     /** Account-wide drop discard list (loaded by the engine; see [DropDiscard]). */
     @Volatile var discardConfig: DiscardConfig = DiscardConfig()
@@ -1400,6 +1405,10 @@ class ActionHelper(
         }
         return out
     }
+
+    /** Recent GE sales of [itemCode] (first page, newest first). */
+    suspend fun geHistory(itemCode: String): List<GEHistoryEntry> =
+        client.grandExchange.getHistory(itemCode, size = 100).data
 
     /** This account's open GE orders ([type] null = both). */
     suspend fun geMyOrders(itemCode: String? = null, type: String? = null): List<GrandExchangeOrder> =

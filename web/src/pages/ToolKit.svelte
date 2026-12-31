@@ -8,7 +8,7 @@
   import { api } from '../lib/api'
   import { catalog } from '../lib/catalog'
   import { ago } from '../lib/format'
-  import { TOOL_SKILLS, type FoodConfig, type GearFocusConfig, type ItemTaskDef, type SharedGearConfig, type TaskMasterConfig, type ToolKitConfig, type ToolKitPlan } from '../lib/types'
+  import { TOOL_SKILLS, type FoodConfig, type GearFocusConfig, type ItemTaskDef, type SharedGearConfig, type TaskMasterConfig, type TaskMasterGeBuy, type ToolKitConfig, type ToolKitPlan } from '../lib/types'
 
   let config = $state<ToolKitConfig | null>(null)
   let plan = $state<ToolKitPlan | null>(null)
@@ -34,6 +34,15 @@
   let taskMaster = $state<TaskMasterConfig | null>(null)
   let skipText = $state('')
   let taskMasterMessage = $state('')
+  const GE_BUY_PRESETS: Record<string, Partial<TaskMasterGeBuy>> = {
+    Careful: { keepGold: 200_000, maxPerTask: 2_000, maxPerDay: 10_000 },
+    Normal: { keepGold: 50_000, maxPerTask: 5_000, maxPerDay: 20_000 },
+    Generous: { keepGold: 10_000, maxPerTask: 20_000, maxPerDay: 80_000 },
+  }
+  function geBuyPreset(g: TaskMasterGeBuy): string {
+    return Object.entries(GE_BUY_PRESETS).find(([, p]) =>
+      p.keepGold === g.keepGold && p.maxPerTask === g.maxPerTask && p.maxPerDay === g.maxPerDay)?.[0] ?? 'Custom'
+  }
   api.taskMasterConfig()
     .then((t) => { taskMaster = t; skipText = t.skipItems.join('\n') })
     .catch((e) => (error = e.message))
@@ -336,6 +345,27 @@
     <label title="e.g. skipping enchanted_mushroom also skips tasks for items crafted from it">
       <input type="checkbox" bind:checked={taskMaster.skipIngredients} /> Also skip tasks for items made from these
     </label>
+    <label>
+      <input type="checkbox" bind:checked={taskMaster.geBuy.enabled} /> Buy task items on the Grand Exchange instead of gathering
+    </label>
+    {#if taskMaster.geBuy.enabled}
+      <p class="muted">
+        Buys only at up to {taskMaster.geBuy.maxPricePercent}% of recent sale prices, buys the raw ingredient when cooking/crafting it is cheaper,
+        and gathers whatever the market can't supply. Never spends below the gold reserve.
+      </p>
+      <div class="row">
+        <label>Spending
+          <select value={geBuyPreset(taskMaster.geBuy)} onchange={(e) => taskMaster && (taskMaster.geBuy = { ...taskMaster.geBuy, ...GE_BUY_PRESETS[e.currentTarget.value] })}>
+            {#each Object.keys(GE_BUY_PRESETS) as k (k)}<option value={k}>{k}</option>{/each}
+            {#if geBuyPreset(taskMaster.geBuy) === 'Custom'}<option value="Custom">Custom</option>{/if}
+          </select>
+        </label>
+        <span class="muted">
+          keep {taskMaster.geBuy.keepGold.toLocaleString()}g · up to {taskMaster.geBuy.maxPerTask.toLocaleString()}g per task ·
+          {taskMaster.geBuy.maxPerDay.toLocaleString()}g per day
+        </span>
+      </div>
+    {/if}
     <div class="row">
       <button disabled={busy} onclick={saveTaskMaster}>Save</button>
       {#if taskMasterMessage}<span class="muted">{taskMasterMessage}</span>{/if}

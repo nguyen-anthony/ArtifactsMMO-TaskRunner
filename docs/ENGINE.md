@@ -136,6 +136,7 @@ Config is stored in `config_entries`, keyed by kind and document key (`E:engine/
 | Area | Where |
 |---|---|
 | Task Master tasks, coin exchange, skip list | `TaskMasterExecutor`, `task_master` config, `task_exchange` spec |
+| Task Master GE buy shortcut (off by default) | `TaskMasterGeShortcut`, `task_master.geBuy`, write-ahead spend in `task_master_ge_spend` |
 | Daily offerings (seasonal altar) | `DailyOfferingExecutor`, `OfferingBoard`, `core/offering/AcquisitionPlanner.kt`, Offerings page |
 | Bank: recycle, delete, use, expand, thresholds | `BankExecutor`, `BankThreshold`, Bank page |
 | Cleanup suggestions (gear dominance, resources) | `GearCleanup`, `ResourceCleanup`, Bank → Cleanup |

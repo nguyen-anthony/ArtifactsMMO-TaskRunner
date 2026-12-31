@@ -13,8 +13,10 @@ data class TaskMasterConfig(
     val skipItems: List<String> = emptyList(),
     /** Also skip tasks whose item is crafted from a skipped item / gathered at a skipped resource. */
     val skipIngredients: Boolean = true,
+    /** Buy item-task items from the Grand Exchange instead of gathering ([TaskMasterGeShortcut]). */
+    val geBuy: TaskMasterGeBuy = TaskMasterGeBuy(),
 ) {
-    fun sanitized() = copy(skipItems = skipItems.map(String::trim).filter(String::isNotEmpty).distinct())
+    fun sanitized() = copy(skipItems = skipItems.map(String::trim).filter(String::isNotEmpty).distinct(), geBuy = geBuy.sanitized())
 
     /**
      * Why an item task for [taskItem] must be skipped, or null. [source] supplies the raw

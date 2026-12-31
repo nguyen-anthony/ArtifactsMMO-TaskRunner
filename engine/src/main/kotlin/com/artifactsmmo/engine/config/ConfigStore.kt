@@ -11,6 +11,7 @@ import com.artifactsmmo.core.task.OfferingConfig
 import com.artifactsmmo.core.task.RaidConfig
 import com.artifactsmmo.core.task.SharedGearConfig
 import com.artifactsmmo.core.task.TaskMasterConfig
+import com.artifactsmmo.core.task.TaskMasterGeSpend
 import com.artifactsmmo.core.task.ThresholdSettings
 import com.artifactsmmo.core.task.ToolKitConfig
 import com.artifactsmmo.domain.progression.ProgressionConfig
@@ -41,6 +42,7 @@ object ConfigKinds {
     const val CLEANUP = "cleanup"
     const val GE = "ge"
     const val TASK_MASTER = "task_master"
+    const val TASK_MASTER_GE_SPEND = "task_master_ge_spend"
     const val DISCARD = "discard"
     const val SHARED_GEAR = "shared_gear"
     const val PROGRESSION = "progression"
@@ -68,6 +70,14 @@ class TypedConfigs(private val store: ConfigStore) {
     suspend fun events(): List<EventConfig> = decodeAll(ConfigKinds.EVENT, EventConfig.serializer())
     suspend fun raids(): List<RaidConfig> = decodeAll(ConfigKinds.RAID, RaidConfig.serializer())
     suspend fun offerings(): List<OfferingConfig> = decodeAll(ConfigKinds.OFFERING, OfferingConfig.serializer())
+
+    /** Gold spent by the Task Master GE shortcut (write-ahead, survives restarts). */
+    suspend fun taskMasterGeSpend(): TaskMasterGeSpend =
+        store.list(ConfigKinds.TASK_MASTER_GE_SPEND)["default"]
+            ?.let { runCatching { configJson.decodeFromJsonElement(TaskMasterGeSpend.serializer(), it) }.getOrNull() }
+            ?: TaskMasterGeSpend()
+    suspend fun putTaskMasterGeSpend(s: TaskMasterGeSpend) =
+        store.put(ConfigKinds.TASK_MASTER_GE_SPEND, "default", configJson.encodeToJsonElement(TaskMasterGeSpend.serializer(), s))
 
     /** The tool kit document; defaults when missing or unreadable. */
     suspend fun toolKit(): ToolKitConfig =

@@ -293,7 +293,15 @@ export type GearFocus = 'AUTO' | 'PROSPECTING' | 'WISDOM'
 export interface GearFocusConfig { prospectFor: string[] }
 
 /** Mirrors engine `TaskMasterConfig` (config kind `task_master`): item tasks to cancel and re-roll. */
-export interface TaskMasterConfig { skipItems: string[]; skipIngredients: boolean }
+export interface TaskMasterConfig { skipItems: string[]; skipIngredients: boolean; geBuy: TaskMasterGeBuy }
+/** Mirrors engine `TaskMasterGeBuy`: buy item-task items on the Grand Exchange instead of gathering. */
+export interface TaskMasterGeBuy {
+  enabled: boolean
+  keepGold: number
+  maxPerTask: number
+  maxPerDay: number
+  maxPricePercent: number
+}
 /** Mirrors engine `DiscardConfig` (config kind `discard`): drops deleted instead of banked. */
 export interface DiscardConfig { items: string[]; fights: boolean; gathering: boolean }
 /** Mirrors engine `SharedGearConfig` (config kind `shared_gear`): scarce combat gear (runes) shared by priority. */

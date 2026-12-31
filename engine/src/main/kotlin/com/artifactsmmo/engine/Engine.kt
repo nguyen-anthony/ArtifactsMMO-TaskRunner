@@ -90,7 +90,12 @@ class Engine(
     val control = WorkerControl()
     val contentCache = ContentCache(client.content)
     val bankState = BankState(client, scope, logger)
-    val helper = ActionHelper(client, contentCache, bankState)
+    val helper = ActionHelper(client, contentCache, bankState).also { h ->
+        h.taskMasterGeLedger = object : com.artifactsmmo.core.task.TaskMasterGeLedger {
+            override suspend fun read() = configs.taskMasterGeSpend()
+            override suspend fun write(spend: com.artifactsmmo.core.task.TaskMasterGeSpend) = configs.putTaskMasterGeSpend(spend)
+        }
+    }
     /** Opt-in, on-demand dry run. Not a producer and never starts workers or game actions. */
     private val progressionReader by lazy {
         ProgressionSnapshotReader(client, bankState, settings, {

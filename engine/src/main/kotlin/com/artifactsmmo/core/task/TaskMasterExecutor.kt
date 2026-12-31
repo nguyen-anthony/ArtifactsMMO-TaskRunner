@@ -5,6 +5,7 @@ import com.artifactsmmo.client.models.Character
 import com.artifactsmmo.client.models.SimpleItem
 import com.artifactsmmo.client.utils.CharacterUtils
 import com.artifactsmmo.engine.worker.rethrowCancellation
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Executes task master loops (items or monsters).
@@ -464,6 +465,19 @@ class TaskMasterExecutor(
 
         // Check if character has the required gathering skill level
         val charSkillLevel = CharacterUtils.getSkillLevel(char, source.gatherSkill) ?: 0
+
+        if (!bankCoversCrafts && helper.taskMasterConfig.geBuy.enabled) {
+            val canCraft = !source.needsCrafting || source.craftSkill == null ||
+                (CharacterUtils.getSkillLevel(char, source.craftSkill) ?: 0) >= source.craftLevel
+            val canGather = canCraft && charSkillLevel >= source.gatherLevel &&
+                source.allIngredients.map { it.resourceCode }.ifEmpty { listOf(source.resourceCode) }
+                    .all { helper.canReach(char, "resource", it) }
+            val bought = runCatching {
+                buyFromGrandExchange(characterName, char, source, remaining - totalOnHand, canCraft, !canGather, onStatus)
+            }.getOrElse { rethrowCancellation(it); onStatus("GE buy failed: ${it.message}"); false }
+            if (bought) return StepResult.Banked
+        }
+
         if (!bankCoversCrafts && charSkillLevel < source.gatherLevel) {
             onStatus("${source.gatherSkill} level too low (have $charSkillLevel, need ${source.gatherLevel}), cancelling task...")
             return cancelAndRetry(characterName, "items", onStatus)
@@ -499,6 +513,100 @@ class TaskMasterExecutor(
 
         // Gather a batch (keep gathering until inventory full or have enough)
         return gatherBatchForTask(characterName, char, source, taskItemCode, remaining, onStatus)
+    }
+
+    /** character -> (task key, retry-after millis): don't re-read the GE every step after a miss/buy. */
+    private val geBuyBackoff = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
+
+    /**
+     * Task Master GE shortcut: buy up to [needed] task items (or the single raw ingredient when
+     * cheaper and [canCraft]) from sell orders, bank them, and record the spend. Returns true if
+     * anything was bought. [mustCoverAll]: the character can't gather, so only a full purchase helps.
+     */
+    private suspend fun buyFromGrandExchange(
+        characterName: String,
+        char: Character,
+        source: ActionHelper.TaskItemSource,
+        needed: Int,
+        canCraft: Boolean,
+        mustCoverAll: Boolean,
+        onStatus: (String) -> Unit,
+    ): Boolean {
+        val config = helper.taskMasterConfig.geBuy
+        val taskKey = "${char.task}:${char.taskTotal}"
+        val now = System.currentTimeMillis()
+        geBuyBackoff[characterName]?.let { (key, until) -> if (key == taskKey && now < until) return false }
+        geBuyBackoff[characterName] = taskKey to now + GE_BUY_RETRY_MS
+
+        val routes = buildList {
+            add(TaskMasterGeShortcut.Route(char.task, helper.geOrders(char.task, "sell"), helper.geHistory(char.task)))
+            val ing = source.allIngredients.singleOrNull()
+            if (canCraft && source.needsCrafting && ing != null) {
+                add(TaskMasterGeShortcut.Route(ing.rawItemCode, helper.geOrders(ing.rawItemCode, "sell"),
+                    helper.geHistory(ing.rawItemCode), ing.rawPerCraft, source.outputPerCraft, raw = true))
+            }
+        }.map { r ->
+            val own = helper.geMyOrders(r.itemCode, "sell").map { it.id }.toSet()
+            r.copy(asks = r.asks.filter { it.id !in own })
+        }
+
+        var current = char
+        val purchase = helper.taskMasterGeLock.withLock {
+            val ledger = helper.taskMasterGeLedger.read()
+            val day = java.time.LocalDate.now(java.time.ZoneOffset.UTC).toString()
+            val gold = current.gold.toLong() + runCatching { helper.getBankGold() }.getOrDefault(0)
+            val (p, why) = TaskMasterGeShortcut.plan(
+                routes, needed, config, gold,
+                spentToday = if (ledger.day == day) ledger.spentToday else 0,
+                spentOnTask = ledger.spentOnTask(characterName, taskKey),
+                mustCoverAll = mustCoverAll,
+            )
+            if (p == null) { onStatus("GE shortcut: $why"); return false }
+            // Write-ahead: count the gold before buying so a crash can't overspend.
+            helper.taskMasterGeLedger.write(ledger.record(day, characterName, taskKey, p.cost))
+            p
+        }
+
+        val route = routes.first { it.itemCode == purchase.itemCode }
+        val takes = TaskMasterGeShortcut.takes(route.asks, purchase.maxPrice, purchase.quantity, purchase.cost)
+        if (current.gold < purchase.cost) {
+            val need = (purchase.cost - current.gold).toInt()
+            onStatus("Withdrawing ${need}g to buy ${purchase.itemCode}...")
+            current = helper.bankWithdrawGold(characterName, need)
+        }
+        onStatus("GE shortcut: buying ${purchase.quantity}x ${purchase.itemCode} (~${purchase.cost}g)...")
+        var bought = 0
+        var spent = 0L
+        try {
+            for (t in takes) {
+                if (current.inventoryMaxItems - current.inventory.sumOf { it.quantity } - 1 < t.quantity) {
+                    val got = helper.getItemQuantity(current, purchase.itemCode)
+                    if (got > 0) current = helper.bankDepositItems(characterName, listOf(SimpleItem(purchase.itemCode, got)))
+                }
+                current = helper.navigateToGrandExchange(characterName, current)
+                try {
+                    current = helper.geBuy(characterName, t.orderId, t.quantity)
+                    bought += t.quantity
+                    spent += t.quantity.toLong() * t.price
+                } catch (e: ArtifactsApiException) {
+                    // Listing sold out / changed under us: skip it.
+                    if (e.errorCode == 434 || e.errorCode == 404 || e.errorCode == 435) continue
+                    throw e
+                }
+            }
+        } finally {
+            // Give back the write-ahead gold that wasn't spent.
+            if (spent < purchase.cost) runCatching {
+                helper.taskMasterGeLock.withLock {
+                    val ledger = helper.taskMasterGeLedger.read()
+                    helper.taskMasterGeLedger.write(ledger.record(ledger.day, characterName, taskKey, spent - purchase.cost))
+                }
+            }
+        }
+        val got = helper.getItemQuantity(current, purchase.itemCode)
+        if (got > 0) current = helper.bankDepositItems(characterName, listOf(SimpleItem(purchase.itemCode, got)))
+        onStatus("GE shortcut: bought ${bought}x ${purchase.itemCode}")
+        return bought > 0
     }
 
     /**
@@ -1017,5 +1125,7 @@ class TaskMasterExecutor(
     private companion object {
         /** Optimized-gear win rate that keeps a task the current gear would lose (API sim). */
         const val OPTIMIZED_MIN_WINRATE = 0.90
+        /** Wait before re-checking the GE for the same task after a buy or a miss. */
+        const val GE_BUY_RETRY_MS = 15 * 60_000L
     }
 }
