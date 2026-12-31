@@ -34,6 +34,27 @@ npm run build
 
 Run `:server:run` from the repository root; engine data files are resolved from the working directory. There is no configured Kotlin formatter/linter, frontend linter, or frontend test runner.
 
+### Windows dev machine notes
+
+- Java is not on PATH. Run jabba in the same PowerShell call as Gradle: `. "$env:USERPROFILE\.jabba\jabba.ps1"; jabba use temurin@21; .\gradlew.bat :engine:test`.
+- Server tests use Testcontainers. Docker-detection noise in the output is normal, and they skip without Docker.
+- `ContentRoutes.kt` and some other files use CRLF line endings. Edit them with an editor or tool rather than with string replacements that assume `\n`.
+- The app runs in Docker Desktop with the home override: `docker compose -f docker-compose.yml -f docker-compose.home.yml up -d --build`, container `artifactsmmo-taskrunner-backend-1`, UI at http://127.0.0.1:8088. See `deploy/HOME.md`. A rebuild loses the container's logs.
+
+## Further documentation
+
+- [docs/ENGINE.md](docs/ENGINE.md): how the engine works. It covers the queue and workers, producers, config kinds, the gear and co-op optimizers, boss provisioning, food, tools, shared gear, and how to verify against the live game and simulator.
+- [docs/GAME.md](docs/GAME.md): game rules, API facts and error codes, NPCs and currencies, plus a dated snapshot of the account, boss results and current goals.
+- [docs/PROGRESSION.md](docs/PROGRESSION.md): the Progression campaign tab.
+- [FOLLOW_UPS.md](FOLLOW_UPS.md): ideas not yet done.
+- `.github/skills/sandbox-integration-tests/SKILL.md`: live sandbox tests (local only).
+
+## Working with the owner
+
+- Answer game-strategy questions with evidence. Run the official `/simulation/fight` (fake characters can wear unowned items) or the local `/api/sim/*` routes against real bank and character data, rather than guessing.
+- Avoid potion-dependent plans when gear alone wins. Magic sap (enhanced potions) is scarce.
+- Prefer unit tests (fakes, `MockEngine`, virtual time) over sandbox integration tests unless the owner asks otherwise.
+
 ## Cross-module contracts
 
 - `domain/.../TaskSpec.kt` is persisted as JSONB. Its `kind` discriminator, `TaskSpec.typeName`, and the database task `type` must agree.
