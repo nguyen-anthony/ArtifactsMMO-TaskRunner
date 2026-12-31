@@ -39,6 +39,7 @@
     Normal: { keepGold: 50_000, maxPerTask: 5_000, maxPerDay: 20_000 },
     Generous: { keepGold: 10_000, maxPerTask: 20_000, maxPerDay: 80_000 },
   }
+  let customGeBuy = $state(false)
   function geBuyPreset(g: TaskMasterGeBuy): string {
     return Object.entries(GE_BUY_PRESETS).find(([, p]) =>
       p.keepGold === g.keepGold && p.maxPerTask === g.maxPerTask && p.maxPerDay === g.maxPerDay)?.[0] ?? 'Custom'
@@ -355,9 +356,13 @@
       </p>
       <div class="row">
         <label>Spending
-          <select value={geBuyPreset(taskMaster.geBuy)} onchange={(e) => taskMaster && (taskMaster.geBuy = { ...taskMaster.geBuy, ...GE_BUY_PRESETS[e.currentTarget.value] })}>
+          <select value={geBuyPreset(taskMaster.geBuy)} onchange={(e) => {
+            const k = e.currentTarget.value
+            if (taskMaster && k !== 'Custom') taskMaster.geBuy = { ...taskMaster.geBuy, ...GE_BUY_PRESETS[k] }
+            customGeBuy = k === 'Custom'
+          }}>
             {#each Object.keys(GE_BUY_PRESETS) as k (k)}<option value={k}>{k}</option>{/each}
-            {#if geBuyPreset(taskMaster.geBuy) === 'Custom'}<option value="Custom">Custom</option>{/if}
+            <option value="Custom">Custom</option>
           </select>
         </label>
         <span class="muted">
@@ -365,6 +370,16 @@
           {taskMaster.geBuy.maxPerDay.toLocaleString()}g per day
         </span>
       </div>
+      {#if customGeBuy || geBuyPreset(taskMaster.geBuy) === 'Custom'}
+        <div class="row">
+          <label>Keep gold <input type="number" min="0" step="1000" bind:value={taskMaster.geBuy.keepGold} /></label>
+          <label>Max per task <input type="number" min="0" step="500" bind:value={taskMaster.geBuy.maxPerTask} /></label>
+          <label>Max per day <input type="number" min="0" step="1000" bind:value={taskMaster.geBuy.maxPerDay} /></label>
+          <label title="Highest price paid, as a percent of the recent average sale price (100-500)">
+            Max price % <input type="number" min="100" max="500" step="10" bind:value={taskMaster.geBuy.maxPricePercent} />
+          </label>
+        </div>
+      {/if}
     {/if}
     <div class="row">
       <button disabled={busy} onclick={saveTaskMaster}>Save</button>
