@@ -80,6 +80,8 @@ class CraftingRecycleTest {
             when (req.url.encodedPath) {
                 "/items/small_health_potion" ->
                     respond("""{"data":${Json.encodeToString(Item.serializer(), potion)}}""", HttpStatusCode.OK, json)
+                // Alchemy crafting looks for gloves; this account owns none.
+                "/items" -> respond("""{"data":[],"total":0,"page":1,"size":100,"pages":1}""", HttpStatusCode.OK, json)
                 "/my/Shuckle/action/crafting" -> {
                     craftBody = (req.body as TextContent).text
                     // Potions omitted from the returned inventory so no bank deposit is attempted.

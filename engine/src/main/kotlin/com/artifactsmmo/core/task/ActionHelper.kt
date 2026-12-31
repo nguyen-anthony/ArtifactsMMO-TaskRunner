@@ -1688,7 +1688,8 @@ class ActionHelper(
     ): com.artifactsmmo.client.models.SkillData {
         var current = ensureCraftingToolEquipped(name, skill, char, allowBank = false)
         var left = quantity
-        val tool = if (skill in ToolEffects.CRAFTING_TOOL_SKILLS) findBestToolInInventory(current, skill) else null
+        val tool = if (skill in ToolEffects.CRAFTING_TOOL_SKILLS) runCatching { findBestToolInInventory(current, skill) }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrNull() else null
         if (tool != null && current.weaponSlot != tool.code && !hasRoomToSwapWeapon(current)) {
             val recipe = runCatching { getItem(itemCode).craft }.getOrNull()
             val freedPerCraft = recipe?.let { r -> r.items.sumOf { it.quantity } - (r.quantity ?: 1) } ?: 0
@@ -1704,7 +1705,7 @@ class ActionHelper(
     }
 
     /**
-     * Before crafting in [skill], equip its best crafting tool (only cooking has them; see
+     * Before crafting in [skill], equip its best crafting tool (cooking tools, alchemy gloves; see
      * [ToolEffects.CRAFTING_TOOL_SKILLS]). Inventory/equipped tools are always considered; with
      * [allowBank] a better tool sitting in the bank is withdrawn first. The weapon it replaces
      * stays in the inventory, so gathering/fight loops can re-equip it. No-op for other skills.
@@ -1717,7 +1718,15 @@ class ActionHelper(
             val upgrade = runCatching { findReadyMadeToolInBank(current, skill) }.getOrNull()
             if (upgrade != null) current = bankWithdrawItems(name, listOf(SimpleItem(upgrade.tool.code, 1)))
         }
-        return ensureToolEquipped(name, skill, existingChar = current)
+        // The tool only speeds crafting up: a failed lookup/equip must not stop the craft.
+        return try {
+            ensureToolEquipped(name, skill, existingChar = current)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            println("[$name] Couldn't equip a $skill crafting tool (${e.message}); crafting without it")
+            current
+        }
     }
 
     /**

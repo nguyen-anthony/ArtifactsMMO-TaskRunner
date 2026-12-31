@@ -6,7 +6,8 @@ import com.artifactsmmo.client.models.Item
  * Which weapon-slot tools speed up which skill, and by how much.
  *
  * Season 9 (v9.0.0) renamed the cooldown effects: gathering tools carry `<skill>_gathering`
- * (e.g. `mining_gathering`) and cooking tools carry `cooking_crafting`. The pre-season bare
+ * (e.g. `mining_gathering`) and cooking tools carry `cooking_crafting`. Alchemy gloves carry both
+ * `alchemy_gathering` and `alchemy_crafting`, so they also speed up potion crafting. The pre-season bare
  * codes (`mining`, `woodcutting`, `fishing`, `alchemy`) are still accepted so the same build
  * works on both the old and new servers.
  */
@@ -14,13 +15,14 @@ object ToolEffects {
     /** Skills that have a dedicated weapon-slot tool. */
     val TOOL_SKILLS = listOf("mining", "woodcutting", "fishing", "alchemy", "cooking")
 
-    /** Crafting skills whose recipes are sped up by a weapon-slot tool (Season 9 cooking tools). */
-    val CRAFTING_TOOL_SKILLS = setOf("cooking")
+    /** Crafting skills whose recipes are sped up by a weapon-slot tool (cooking tools, alchemy gloves). */
+    val CRAFTING_TOOL_SKILLS = setOf("cooking", "alchemy")
 
     private val GATHERING_SKILLS = setOf("mining", "woodcutting", "fishing", "alchemy")
 
     /** Effect codes that mark a tool for [skill] (empty if the skill has no tool). */
     fun effectCodes(skill: String): Set<String> = when (skill) {
+        "alchemy" -> setOf("alchemy_gathering", "alchemy_crafting", "alchemy")
         in GATHERING_SKILLS -> setOf("${skill}_gathering", skill)
         "cooking" -> setOf("cooking_crafting")
         else -> emptySet()
