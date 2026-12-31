@@ -8,6 +8,7 @@
   import { live } from '../lib/live.svelte'
   import { prefs, characterColor, textOn, initialsFor } from '../lib/prefs.svelte'
   import { imageUrl } from '../lib/images'
+  import { travelOf } from '../lib/travel'
   import MapView from '../components/MapView.svelte'
   import type { CharacterDto, CharacterPosition, MapData, MapLayer, MapTile } from '../lib/types'
 
@@ -78,6 +79,15 @@
   const placeName = (p: CharacterPosition) => tileAt(p.layer, p.x, p.y)?.name ?? '?'
   const CONTENT_IMAGE: Record<string, 'monsters' | 'resources' | 'npcs'> = { monster: 'monsters', resource: 'resources', npc: 'npcs' }
 
+  // Sidebar "travelling" labels (1 s ticks only while someone is moving).
+  let now = $state(Date.now())
+  const anyMoving = $derived(positions.some((p) => p.reason === 'movement' && p.expiresAt && Date.parse(p.expiresAt) > now - 2000))
+  $effect(() => {
+    if (!anyMoving) return
+    const t = setInterval(() => (now = Date.now()), 1000)
+    return () => clearInterval(t)
+  })
+
   let settingsOpen = $state(false)
   function resetStyle(name: string) { delete prefs.characterStyles[name]; prefs.characterStyles = { ...prefs.characterStyles } }
   function setStyle(name: string, patch: Partial<{ color: string; initials: string }>) {
@@ -133,12 +143,13 @@
           {@const p = live.positions[c.name]}
           {@const s = live.workers[c.name]}
           {@const color = characterColor(c.name)}
+          {@const trip = p ? travelOf(p, now) : null}
           <div class="char" class:followed={followed === c.name}>
             <button class="who" onclick={() => focusCharacter(c.name)} disabled={!p} title="Show on map">
               <span class="dot" style="background:{color}; color:{textOn(color)}">{initialsFor(c.name, names)}</span>
               <span class="grow">
                 <strong>{c.name}</strong> <span class="muted small">{s?.state ?? ''}</span>
-                <span class="muted small line">{p ? `${placeName(p)} (${p.x}, ${p.y})${p.layer !== 'overworld' ? ` · ${p.layer}` : ''}` : 'Position unknown yet'}</span>
+                <span class="muted small line">{p ? `${trip ? `→ ${placeName(p)} in ${trip.remaining}s` : placeName(p)} (${p.x}, ${p.y})${p.layer !== 'overworld' ? ` · ${p.layer}` : ''}` : 'Position unknown yet'}</span>
                 <span class="small line">{s?.message ?? ''}</span>
               </span>
             </button>

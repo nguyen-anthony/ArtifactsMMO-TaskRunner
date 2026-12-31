@@ -120,6 +120,56 @@ class GeExecutorTest {
         assertEquals(8, ctx.state.recycled)
     }
 
+    @Test
+    fun fillOnlySellsIntoBestBidsAndNeverLists() = runTest {
+        val char = character(gold = 0).copy(inventory = listOf(com.artifactsmmo.client.models.InventorySlot(1, "ash_wood", 30)))
+        val requests = mutableListOf<String>()
+        val json = headersOf(HttpHeaders.ContentType, "application/json")
+        val charJson = Json.encodeToString(Character.serializer(), char)
+        val page = """"total":1,"page":1,"size":100,"pages":1"""
+        val engine = MockEngine { req ->
+            val path = req.url.encodedPath
+            requests += "${req.method.value} $path ${(req.body as? TextContent)?.text.orEmpty()}"
+            when (path) {
+                "/characters/Ront" -> respond("""{"data":$charJson}""", HttpStatusCode.OK, json)
+                "/my/grandexchange/orders" -> respond("""{"data":[],$page}""", HttpStatusCode.OK, json)
+                "/grandexchange/orders" -> respond(
+                    """{"data":[{"id":"low","type":"buy","code":"ash_wood","quantity":50,"price":3,"created_at":""},
+                       {"id":"best","type":"buy","code":"ash_wood","quantity":20,"price":8,"created_at":""}],$page}""",
+                    HttpStatusCode.OK, json)
+                "/my/Ront/action/grandexchange/fill" -> respond(
+                    """{"data":{"cooldown":{"total_seconds":0,"remaining_seconds":0,"started_at":"2026-01-01T00:00:00Z",
+                       "expiration":"2026-01-01T00:00:00Z","reason":"sell_ge"},
+                       "order":{"id":"best","code":"ash_wood","quantity":20,"price":8,"total_price":160},"character":$charJson}}""",
+                    HttpStatusCode.OK, json)
+                else -> respond("""{"error":{"code":404,"message":"not found"}}""", HttpStatusCode.NotFound, json)
+            }
+        }
+        val client = ArtifactsMMOClient(token = "t", baseUrl = "http://test", engine = engine)
+        val ge = MapInfo(
+            mapId = 1, name = "GE", skin = "", x = 0, y = 0, layer = "overworld",
+            access = MapAccess(type = "standard"),
+            interactions = MapInteraction(content = MapContent("grand_exchange", "grand_exchange")),
+        )
+        val helper = ActionHelper(client, ContentCache(client.content).apply { setMaps(listOf(ge)) }, BankState(client, this))
+        val spec = TaskSpec.GeSell("ash_wood", quantity = 30, price = 5, listRemainder = false)
+        val ctx = ExecContext(
+            character = "Ront",
+            task = QueuedTask(id = 1, type = spec.typeName, spec = spec.toJson(), priority = 50, source = TaskSource.MANUAL,
+                status = TaskStatus.RUNNING, createdAtMillis = 0, updatedAtMillis = 0),
+            spec = spec, state = RunState(prepared = true), status = {},
+        )
+
+        val outcome = GeExecutor(helper).step(ctx)
+
+        assertIs<StepOutcome.Continue>(outcome)
+        val fills = requests.filter { it.contains("/grandexchange/fill") }
+        assertEquals(1, fills.size, "$requests")
+        assertTrue(fills.single().contains("\"id\":\"best\"") && fills.single().contains("\"quantity\":20"), fills.single())
+        assertTrue(requests.none { it.contains("/grandexchange/create") || it.contains("sell-order") }, "nothing listed: $requests")
+        assertEquals(20, ctx.state.recycled)
+    }
+
     private fun character(gold: Int) = Character(
         name = "Ront", account = "account", skin = "skin", level = 12, xp = 0, maxXp = 100,
         gold = gold, speed = 0,

@@ -86,7 +86,35 @@ fun Route.geRoutes(b: ApiBackend) {
             .onFailure { respond(HttpStatusCode.BadGateway, ApiError("GE request failed: ${it.message}")) }
     }
 
+    val listings = GeListingsCache(
+        fetchPage = { type, page ->
+            val e = b.engine ?: error("engine not running")
+            val res = e.client.grandExchange.getOrders(type = type, page = page, size = 100)
+            res.data to (res.pages ?: 1)
+        },
+        myOrderIds = { b.engine?.helper?.geMyOrders()?.map { it.id }?.toSet().orEmpty() },
+    )
+    // Recent sales per item, fetched when an item row is expanded (30 min cache).
+    val sales = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<GeSaleDto>>>()
+
     route("/ge") {
+        // Every open order of a type, grouped by item then account + price. ?type=sell|buy&refresh=true
+        get("/listings") {
+            if (call.engineOrNull() == null) return@get
+            val type = call.request.queryParameters["type"]?.takeIf { it == "buy" } ?: "sell"
+            val refresh = call.request.queryParameters["refresh"] == "true"
+            call.upstream { listings.get(type, refresh) }
+        }
+        get("/sales/{code}") {
+            val e = call.engineOrNull() ?: return@get
+            val code = call.parameters["code"]!!
+            val now = System.currentTimeMillis()
+            sales[code]?.takeIf { now - it.first < 30 * 60_000 }?.let { return@get call.respond(it.second) }
+            call.upstream {
+                e.client.grandExchange.getHistory(code, size = 50).data.map { GeSaleDto(it.price, it.quantity, it.soldAt) }
+                    .also { sales[code] = now to it }
+            }
+        }
         // Browse open orders (one page): ?type=sell|buy&code=&itemType=&page=
         get("/orders") {
             val e = call.engineOrNull() ?: return@get

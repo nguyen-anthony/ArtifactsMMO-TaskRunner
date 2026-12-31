@@ -3,7 +3,7 @@
  * HttpOnly session cookie automatically; we never see or store the key/token in JS.
  */
 import type {
-  Catalog, CharacterDto, CharacterProfile, CharacterSettings, LogLine, NextWork, TaskEdit, MapData, CharacterPosition, Me, MemberPlan, QueuedTask, RateWindow,
+  Catalog, CharacterDto, CharacterProfile, CharacterSettings, LogLine, NextWork, TaskEdit, GeListings, GeSale, MapData, CharacterPosition, Me, MemberPlan, QueuedTask, RateWindow,
   StopCondition, TaskEvent, TaskRequirements, TaskSpec, EquipPlan, UtilityPlan, Craftable, CoopResult, CoopOptions, NpcItem,
   OfferingOverview, OfferingPreview, KnownLoadout, ToolKitConfig, ToolKitState, GearFocusConfig, FoodConfig,
   BankThreshold, ThresholdSettings, ThresholdsState, CleanupConfig, CleanupState, GePrice, ActiveEvent,
@@ -121,6 +121,8 @@ export const api = {
   geOrders: (type: 'sell' | 'buy', code = '', page = 1) =>
     request<GeOrdersPage>('GET', `/ge/orders?type=${type}&page=${page}${code ? `&code=${encodeURIComponent(code)}` : ''}`),
   geMarket: (code: string) => request<GeMarket>('GET', `/ge/market/${encodeURIComponent(code)}`),
+  geListings: (type: 'sell' | 'buy', refresh = false) => request<GeListings>('GET', `/ge/listings?type=${type}${refresh ? '&refresh=true' : ''}`),
+  geSales: (code: string) => request<GeSale[]>('GET', `/ge/sales/${encodeURIComponent(code)}`),
   geMyOrders: () => request<GeOrder[]>('GET', '/ge/my-orders'),
   geHistory: () => request<GeHistory[]>('GET', '/ge/history'),
   gePending: () => request<GePending[]>('GET', '/ge/pending'),

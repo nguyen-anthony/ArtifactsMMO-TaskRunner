@@ -62,7 +62,7 @@ export type TaskSpec =
   | { kind: 'daily_offering'; categories?: string[]; offeringId?: string | null }
   | { kind: 'toolkit_sync' }
   /** Sell from the bank on the GE. price = fixed price, or the floor when undercut is on. */
-  | { kind: 'ge_sell'; itemCode: string; quantity: number; price: number; undercut?: boolean; fillBuyOrders?: boolean; buyOrderId?: string | null; itemName?: string }
+  | { kind: 'ge_sell'; itemCode: string; quantity: number; price: number; undercut?: boolean; fillBuyOrders?: boolean; buyOrderId?: string | null; itemName?: string; listRemainder?: boolean }
   /** Buy existing GE listings at <= maxPrice (gold from the bank above keepBankGold); purchases are banked. */
   | { kind: 'ge_buy'; itemCode: string; quantity: number; maxPrice: number; orderId?: string | null; itemName?: string; keepBankGold?: number }
   | { kind: 'ge_buy_order'; itemCode: string; quantity: number; price: number; itemName?: string }
@@ -559,4 +559,12 @@ export interface CharacterPosition {
   character: string; x: number; y: number; layer: MapLayer; skin?: string | null
   fromX?: number | null; fromY?: number | null; fromLayer?: MapLayer | null
   reason?: string | null; startedAt?: string | null; expiresAt?: string | null; updatedAtMillis: number
+  /** Browser-side: when this update arrived (set by the live store). */
+  receivedAtMillis?: number
 }
+
+/** GET /api/ge/listings: every open order of one type, grouped by item then account + price. */
+export interface GeLine { account: string; price: number; quantity: number; listings: number; mine: boolean; orderIds: string[] }
+export interface GeItem { code: string; quantity: number; orders: number; accounts: number; bestPrice: number; mineQuantity: number; lines: GeLine[] }
+export interface GeListings { type: 'sell' | 'buy'; fetchedAtMillis: number; partial: boolean; totalOrders: number; items: GeItem[] }
+export interface GeSale { price: number; quantity: number; soldAt: string }

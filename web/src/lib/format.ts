@@ -32,7 +32,7 @@ export function describeSpec(s: TaskSpec): string {
       : `Daily offerings${s.categories?.length ? ` (${s.categories.join(', ')})` : ''}`
     case 'toolkit_sync': return 'Sync tool kit'
     case 'campaign_run': return `Campaign slice ${s.runId}${s.helperId ? ` · ${s.helperId}` : ''}`
-    case 'ge_sell': return `GE sell ${s.quantity}× ${s.itemCode} ${s.buyOrderId ? `into order @${s.price}` : s.undercut === false ? `@${s.price}` : `(undercut, min ${s.price})`}`
+    case 'ge_sell': return `GE ${s.listRemainder === false ? 'fill' : 'sell'} ${s.quantity}× ${s.itemCode} ${s.listRemainder === false && !s.buyOrderId ? `into buy orders ≥${s.price}` : s.buyOrderId ? `into order @${s.price}` : s.undercut === false ? `@${s.price}` : `(undercut, min ${s.price})`}`
     case 'ge_buy': return `GE buy ${s.quantity}× ${s.itemCode} ≤${s.maxPrice}`
     case 'ge_buy_order': return `GE buy order ${s.quantity}× ${s.itemCode} @${s.price}`
     case 'ge_cancel': return `GE cancel order${s.itemCode ? ` (${s.itemCode})` : ''}`

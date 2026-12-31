@@ -44,7 +44,7 @@ export async function connectStream() {
   })
   source.addEventListener('position', (e) => {
     const p = JSON.parse((e as MessageEvent).data) as CharacterPosition
-    live.positions[p.character] = p
+    live.positions[p.character] = { ...p, receivedAtMillis: Date.now() }
   })
   source.addEventListener('log', (e) => {
     live.logs.push(JSON.parse((e as MessageEvent).data))

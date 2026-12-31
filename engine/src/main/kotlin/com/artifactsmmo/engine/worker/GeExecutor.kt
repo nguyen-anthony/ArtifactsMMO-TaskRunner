@@ -125,7 +125,7 @@ class GeExecutor(private val helper: ActionHelper) : TaskExecutor {
                     ?: return finishOrFail(ctx, spec, "Buy order ${spec.buyOrderId} is gone")
                 GePlanner.planFills(listOf(bid), minPrice = 1, have = remaining)
             }
-            spec.fillBuyOrders -> GePlanner.planFills(
+            spec.fillBuyOrders || !spec.listRemainder -> GePlanner.planFills(
                 helper.geOrders(code, "buy").filter { it.id !in mine }, spec.price, remaining,
             )
             else -> emptyList()
@@ -141,11 +141,12 @@ class GeExecutor(private val helper: ActionHelper) : TaskExecutor {
                 ctx.state.recycled += f.quantity
             }
         }
-        if (spec.buyOrderId != null) {
+        if (spec.buyOrderId != null || !spec.listRemainder) {
             ctx.previousChar = char
             return when {
-                ctx.state.recycled >= spec.quantity -> StepOutcome.Complete("Sold ${ctx.state.recycled}x ${spec.itemName} into the buy order")
-                filledNow == 0 -> finishOrFail(ctx, spec, "Buy order ${spec.buyOrderId} can't take more")
+                ctx.state.recycled >= spec.quantity -> StepOutcome.Complete("Sold ${ctx.state.recycled}x ${spec.itemName} into buy orders")
+                filledNow == 0 -> finishOrFail(ctx, spec,
+                    spec.buyOrderId?.let { "Buy order $it can't take more" } ?: "No buy orders at >= ${spec.price}g left")
                 else -> StepOutcome.Continue()
             }
         }

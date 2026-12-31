@@ -159,6 +159,7 @@ Config is stored in `config_entries`, keyed by kind and document key (`E:engine/
 ## 7. Web UI (`web/`)
 
 - **Pages:** Home (character cards with likely-next work and a ⋯ menu for enable/default task, the queue with in-place priority and stop-condition edits via `PATCH /api/tasks/{id}`, and the New task drawer; `#/dashboard`, `#/queue`, `#/characters`, `#/new` redirect here), Bank (image grid, item card, automation drawer), Grand Exchange, Offerings, Tool kit (most configs), Loadouts (cached optimizer results), Configs (events/raids), Progression, Logs.
+- **GE listings:** `GET /api/ge/listings?type=sell|buy` pages through every open order (max 40 pages), groups by item then account + price (`GeGrouping`), and caches for 5 min; `refresh=true` is honoured at most every 30 s. Recent sales per item are fetched on expand (`/api/ge/sales/{code}`, 30 min cache). "Fill" is `ge_sell` with `listRemainder = false`.
 - **Map:** `GET /api/map` serves `all_maps.json` (no API calls); positions come from every API response that contains a character (`ApiTransport.sightingListener` → `PositionTracker`) and stream as SSE `position` events. Tile, monster and portrait images go through the disk image cache.
 - **Task edits:** a running worker re-reads its task on every queue change, so edited priority and stop conditions apply within seconds. Amounts stored inside a spec (craft N, withdraw N, GE buy N) are not editable. `GET /api/characters/next` uses the workers' own claim rules.
 - **New Task:**

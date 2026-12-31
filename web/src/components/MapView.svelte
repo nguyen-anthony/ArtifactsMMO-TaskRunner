@@ -6,6 +6,7 @@
 <script lang="ts">
   import { untrack } from 'svelte'
   import { imageUrl } from '../lib/images'
+  import { travelOf } from '../lib/travel'
   import { prefs, characterColor, textOn, initialsFor } from '../lib/prefs.svelte'
   import type { CharacterPosition, MapTile } from '../lib/types'
 
@@ -113,10 +114,23 @@
     e.preventDefault()
   }
 
+  // ── Travel ("flight tracker"): moving characters glide from their last tile over the cooldown ──
+  let now = $state(Date.now())
+  const mayTravel = $derived(positions.some((p) => p.reason === 'movement' && p.expiresAt && Date.parse(p.expiresAt) > now - 2000))
+  $effect(() => {
+    if (!mayTravel) return
+    const t = setInterval(() => (now = Date.now()), 200)
+    return () => clearInterval(t)
+  })
+  const travelling = $derived(positions.flatMap((p) => { const t = travelOf(p, now); return t ? [{ p, t }] : [] }))
+  const moving = $derived(new Set(travelling.map((m) => m.p.character)))
+  const centre = (v: number, min: number) => (v - min) * s + s / 2
+
   // ── Markers: characters grouped per tile ──
   const groups = $derived.by(() => {
     const m = new Map<string, CharacterPosition[]>()
     for (const p of positions) {
+      if (moving.has(p.character)) continue
       const k = `${p.x},${p.y}`
       m.set(k, [...(m.get(k) ?? []), p])
     }
@@ -174,8 +188,33 @@
       {/each}
     </div>
 
-    <!-- Reserved for future action animations (travel paths, gathering, bank, fights). -->
-    <div class="effects"></div>
+    <!-- Action animations. Travel now; gathering, bank and fight effects can join this layer later. -->
+    <div class="effects">
+      {#if travelling.length}
+        {@const w = (bounds.maxX - bounds.minX + 1) * s}
+        {@const h = (bounds.maxY - bounds.minY + 1) * s}
+        <svg class="paths" width={w} height={h}>
+          {#each travelling as { p } (p.character)}
+            {@const color = characterColor(p.character)}
+            <line x1={centre(p.fromX!, bounds.minX)} y1={centre(p.fromY!, bounds.minY)} x2={centre(p.x, bounds.minX)} y2={centre(p.y, bounds.minY)}
+                  stroke={color} stroke-width={Math.max(2, s * 0.05)} stroke-dasharray="{s * 0.15} {s * 0.1}" stroke-linecap="round" opacity=".9" />
+            <circle cx={centre(p.x, bounds.minX)} cy={centre(p.y, bounds.minY)} r={s * 0.3} fill="none" stroke={color}
+                    stroke-width={Math.max(2, s * 0.04)} opacity=".8" />
+          {/each}
+        </svg>
+        {#each travelling as { p, t } (p.character)}
+          {@const color = characterColor(p.character)}
+          {@const size = s * 0.5}
+          {@const cx = centre(t.fromX + (p.x - t.fromX) * t.progress, bounds.minX)}
+          {@const cy = centre(t.fromY + (p.y - t.fromY) * t.progress, bounds.minY)}
+          <div class="marker travel" title="{p.character} → ({p.x}, {p.y}), {t.remaining}s"
+               style="left:{cx - size / 2}px; top:{cy - size / 2}px; width:{size}px; height:{size}px; background:{color};
+                      color:{textOn(color)}; font-size:{Math.max(8, size * 0.42)}px">
+            {#if p.skin}<img src={imageUrl('characters', p.skin)} alt={p.character} draggable="false" />{:else}{initialsFor(p.character, names)}{/if}
+          </div>
+        {/each}
+      {/if}
+    </div>
   </div>
 
   {#if hover}
@@ -210,6 +249,8 @@
     border-radius: 50%; border: 2px solid rgba(255, 255, 255, .9); box-shadow: 0 1px 4px rgba(0, 0, 0, .6);
     display: flex; align-items: center; justify-content: center; font-weight: 700; overflow: hidden; box-sizing: border-box;
   }
+  .travel { position: absolute; transition: left .2s linear, top .2s linear; z-index: 2; }
+  .paths { position: absolute; left: 0; top: 0; overflow: visible; }
   .marker img { width: 100%; height: 100%; object-fit: cover; object-position: top; image-rendering: pixelated; }
   .tooltip {
     position: absolute; z-index: 3; pointer-events: none; background: var(--panel); border: 1px solid var(--border);

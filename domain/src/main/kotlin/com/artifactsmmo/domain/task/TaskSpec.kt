@@ -211,6 +211,7 @@ sealed class TaskSpec {
      * items go into that buy order only. Otherwise, if [fillBuyOrders], buy orders paying at
      * least [price] are filled first; the rest is listed in sell orders of <= 100. [undercut]:
      * list at 1 gold below the cheapest other listing, never below [price]; else at [price].
+     * With [listRemainder] false only buy orders are filled ("fill" from the GE tab), nothing is listed.
      */
     @Serializable @SerialName("ge_sell")
     data class GeSell(
@@ -221,6 +222,7 @@ sealed class TaskSpec {
         val fillBuyOrders: Boolean = false,
         val buyOrderId: String? = null,
         val itemName: String = itemCode,
+        val listRemainder: Boolean = true,
     ) : TaskSpec()
 
     /**
