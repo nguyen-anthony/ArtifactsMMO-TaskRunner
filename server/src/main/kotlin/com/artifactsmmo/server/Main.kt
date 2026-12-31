@@ -5,6 +5,7 @@ import com.artifactsmmo.server.api.ApiError
 import com.artifactsmmo.server.api.ApiJson
 import com.artifactsmmo.server.api.ImageCache
 import com.artifactsmmo.server.api.imageRoutes
+import com.artifactsmmo.server.api.mapRoutes
 import com.artifactsmmo.server.api.BadRequest
 import com.artifactsmmo.server.api.LoginThrottle
 import com.artifactsmmo.server.api.RequireSession
@@ -106,6 +107,7 @@ fun Application.module(
                 thresholdRoutes(backend)
                 progressionRoutes(backend)
                 imageRoutes(images)
+                mapRoutes(backend)
             }
         }
     }

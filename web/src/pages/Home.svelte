@@ -127,6 +127,11 @@
         {/if}
       </div>
       <div class="task">{s?.taskId ? `${s.taskType} #${s.taskId}` : 'No task'}</div>
+      {#if live.positions[c.name]}
+        {@const p = live.positions[c.name]}
+        <a class="where small" href="#/map?focus={c.name}" onclick={(e) => e.stopPropagation()} title="Show on map">
+          📍 ({p.x}, {p.y}){p.layer !== 'overworld' ? ` · ${p.layer}` : ''}</a>
+      {/if}
       <div class="msg">{s?.message ?? '—'}</div>
       {#if s?.taskId}
         <div class="counters">
@@ -173,6 +178,8 @@
   .menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 6; display: flex; flex-direction: column; gap: 4px; width: 220px; }
   .menu button { text-align: left; }
   .task { font-size: 13px; color: var(--muted); }
+  .where { color: var(--muted); text-decoration: none; }
+  .where:hover { color: var(--accent); }
   .msg { min-height: 2.6em; font-size: 14px; }
   .counters { display: flex; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
   .foot { display: flex; justify-content: space-between; gap: 6px; margin-top: auto; }

@@ -3,7 +3,7 @@
  * HttpOnly session cookie automatically; we never see or store the key/token in JS.
  */
 import type {
-  Catalog, CharacterDto, CharacterProfile, CharacterSettings, LogLine, NextWork, TaskEdit, Me, MemberPlan, QueuedTask, RateWindow,
+  Catalog, CharacterDto, CharacterProfile, CharacterSettings, LogLine, NextWork, TaskEdit, MapData, CharacterPosition, Me, MemberPlan, QueuedTask, RateWindow,
   StopCondition, TaskEvent, TaskRequirements, TaskSpec, EquipPlan, UtilityPlan, Craftable, CoopResult, CoopOptions, NpcItem,
   OfferingOverview, OfferingPreview, KnownLoadout, ToolKitConfig, ToolKitState, GearFocusConfig, FoodConfig,
   BankThreshold, ThresholdSettings, ThresholdsState, CleanupConfig, CleanupState, GePrice, ActiveEvent,
@@ -64,6 +64,8 @@ export const api = {
     request<unknown>('POST', '/tasks/group', g),
   activeEvents: () => request<ActiveEvent[]>('GET', '/events/active'),
   editTask: (id: number, edit: TaskEdit) => request<QueuedTask>('PATCH', `/tasks/${id}`, edit),
+  map: () => request<MapData>('GET', '/map'),
+  positions: () => request<CharacterPosition[]>('GET', '/map/positions'),
   characterNext: () => request<Record<string, NextWork>>('GET', '/characters/next'),
   cancelTask: (id: number) => request<void>('POST', `/tasks/${id}/cancel`, { reason: 'cancelled from web UI' }),
 

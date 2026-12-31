@@ -120,6 +120,10 @@ class Engine(
 
     lateinit var characters: List<String>
         private set
+
+    /** Character map positions, learned from API responses (no extra requests). */
+    val positions = com.artifactsmmo.engine.map.PositionTracker({ if (::characters.isInitialized) characters.toSet() else emptySet() })
+        .also { t -> client.transport.sightingListener = t::observe }
     lateinit var pool: WorkerPool
         private set
     lateinit var events: EventTaskProducer

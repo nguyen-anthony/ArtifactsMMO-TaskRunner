@@ -5,7 +5,7 @@
  * `live.workers` re-renders automatically when we assign into it here. Files that use runes
  * outside components must end in `.svelte.ts`, which is why this file is named that way.
  */
-import type { LogLine, WorkerStatus } from './types'
+import type { CharacterPosition, LogLine, WorkerStatus } from './types'
 import { api } from './api'
 
 export const live = $state({
@@ -20,6 +20,8 @@ export const live = $state({
   taskTick: 0,
   /** Bumps when the bank changes (server throttles to ≤1/s). */
   bankTick: 0,
+  /** Latest map position per character (SSE `position`). */
+  positions: {} as Record<string, CharacterPosition>,
 })
 
 const MAX_LOGS = 500
@@ -39,6 +41,10 @@ export async function connectStream() {
   source.addEventListener('worker', (e) => {
     const s = JSON.parse((e as MessageEvent).data) as WorkerStatus
     live.workers[s.character] = s
+  })
+  source.addEventListener('position', (e) => {
+    const p = JSON.parse((e as MessageEvent).data) as CharacterPosition
+    live.positions[p.character] = p
   })
   source.addEventListener('log', (e) => {
     live.logs.push(JSON.parse((e as MessageEvent).data))
